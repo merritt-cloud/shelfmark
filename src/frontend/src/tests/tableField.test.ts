@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  valuesUsedInOtherRows,
   buildRowEntries,
   normalizeOrderedValue,
   summarizeRow,
@@ -156,5 +157,36 @@ describe('TableField row summary', () => {
     ];
     expect(summarizeRow({ path: ' /books ', on: true }, cols)).toBe('/books · Enabled');
     expect(summarizeRow({ path: '/books', on: false }, cols)).toBe('/books');
+  });
+});
+
+describe('TableField values unique across rows', () => {
+  const rows = [
+    { categories: ['graphic_novel', 'manga'], name: 'a' },
+    { categories: ['fiction'], name: 'b' },
+    { categories: ['manga', 'poetry'], name: 'c' },
+  ];
+
+  it('reports the values other rows hold and not the rows own', () => {
+    expect(valuesUsedInOtherRows(rows, 1, 'categories')).toEqual(
+      new Set(['graphic_novel', 'manga', 'poetry']),
+    );
+    expect(valuesUsedInOtherRows(rows, 0, 'categories')).toEqual(
+      new Set(['fiction', 'manga', 'poetry']),
+    );
+  });
+
+  it('reads a single string from a select column as well as an array', () => {
+    const selectRows = [{ mode: 'a' }, { mode: 'b' }, { mode: '' }];
+    expect(valuesUsedInOtherRows(selectRows, 2, 'mode')).toEqual(new Set(['a', 'b']));
+  });
+
+  it('reports nothing for a table with one row', () => {
+    expect(valuesUsedInOtherRows([rows[0]], 0, 'categories').size).toBe(0);
+  });
+
+  it('ignores cells that are not a string or a list', () => {
+    const odd = [{ categories: null }, { categories: 7 }, { categories: ['manga'] }];
+    expect(valuesUsedInOtherRows(odd, 2, 'categories').size).toBe(0);
   });
 });

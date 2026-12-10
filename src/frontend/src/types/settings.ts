@@ -163,6 +163,8 @@ export interface TableFieldColumn {
   options?: TableFieldColumnOption[];
   defaultValue?: string | string[] | boolean | OrderableListItem[];
   filterByField?: string;
+  uniqueAcrossRows?: boolean; // select/multiselect: a value chosen in one row is not offered in the others
+  uniqueHint?: string; // Shown under a select option another row already holds
 }
 
 export interface TableFieldConfig extends BaseField {

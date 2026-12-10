@@ -87,6 +87,21 @@ export function normalizeOrderedValue(value: unknown): OrderableListItem[] {
   return items;
 }
 
+// Values another row already holds in this column, for columns where each value may be used once.
+export function valuesUsedInOtherRows(
+  rows: Record<string, unknown>[],
+  rowIndex: number,
+  columnKey: string,
+): Set<string> {
+  const used = new Set<string>();
+  rows.forEach((row, index) => {
+    if (index !== rowIndex) {
+      normalizeMultiValue(row[columnKey]).forEach((entry) => used.add(entry));
+    }
+  });
+  return used;
+}
+
 export function buildRowEntries(rows: Record<string, unknown>[], rowIds: string[]) {
   return rows.map((row, index) => {
     return { row, key: rowIds[index] ?? `untracked-${index}` };
@@ -426,6 +441,10 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
 
           const cells = columns.map((col) => {
             const cellValue = row[col.key];
+            const usedElsewhere = col.uniqueAcrossRows
+              ? valuesUsedInOtherRows(rows, rowIndex, col.key)
+              : new Set<string>();
+
             const mobileLabel = (
               <div className={`text-xs font-medium opacity-70 ${collapsible ? '' : 'sm:hidden'}`}>
                 {col.label}
@@ -451,11 +470,19 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
             }
 
             if (col.type === 'select') {
-              const options = getFilteredSelectOptions(col, row).map((opt) => ({
-                value: opt.value,
-                label: opt.label,
-                description: opt.description,
-              }));
+              const selectedValue = toPrimitiveString(cellValue);
+              // A saved value that repeats another row stays pickable, so it can still be changed.
+              const options = getFilteredSelectOptions(col, row).map((opt) => {
+                const taken = usedElsewhere.has(opt.value) && opt.value !== selectedValue;
+                return {
+                  value: opt.value,
+                  label: opt.label,
+                  description: taken
+                    ? (col.uniqueHint ?? 'Already used in another row')
+                    : opt.description,
+                  disabled: taken,
+                };
+              });
 
               return (
                 <div key={col.key} className="flex min-w-0 flex-col gap-1">
@@ -481,12 +508,17 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
             }
 
             if (col.type === 'multiselect') {
-              const options = getFilteredSelectOptions(col, row).map((opt) => ({
-                value: opt.value,
-                label: opt.label,
-                description: opt.description,
-                childOf: opt.childOf,
-              }));
+              const ownValues = new Set(normalizeMultiValue(cellValue));
+              // MultiSelectField has no per-option hint, so values taken by another row are
+              // left out, unless this row already holds one (older data), which stays untickable.
+              const options = getFilteredSelectOptions(col, row)
+                .filter((opt) => !usedElsewhere.has(opt.value) || ownValues.has(opt.value))
+                .map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                  description: opt.description,
+                  childOf: opt.childOf,
+                }));
               const selectedValues = normalizeMultiValue(cellValue).filter((entry) =>
                 options.some((option) => option.value === entry),
               );
