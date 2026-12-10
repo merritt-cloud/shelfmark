@@ -134,6 +134,8 @@ def test_category_formats_columns_offer_the_categories_and_the_supported_formats
     assert by_key["categories"]["type"] == "multiselect"
     assert len(by_key["categories"]["options"]) == 10
     assert {"value": "graphic_novel", "label": "Graphic Novel"} in by_key["categories"]["options"]
+    assert by_key["categories"]["uniqueAcrossRows"] is True
+    assert by_key["categories"]["uniqueHint"] == "Already in another override"
     assert by_key["formats"]["type"] == "orderedlist"
     assert by_key["formats"]["options"] == [
         {"value": "epub", "label": "EPUB"},

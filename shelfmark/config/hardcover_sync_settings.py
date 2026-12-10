@@ -69,6 +69,8 @@ def _category_formats_columns() -> list[dict[str, Any]]:
             "type": "multiselect",
             "options": category_options(),
             "placeholder": "Select categories...",
+            "uniqueAcrossRows": True,
+            "uniqueHint": "Already in another override",
         },
         {
             "key": "formats",

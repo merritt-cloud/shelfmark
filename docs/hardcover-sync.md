@@ -66,7 +66,7 @@ For example, an override for **Graphic Novel** with **CBZ** ticked first and **C
 
 The formats on offer are the ones enabled under **Supported Book Formats** (**Settings → General**). A format ticked in an override and disabled there later is ignored. If every format ticked in an override has been disabled, the request waits until you fix it.
 
-A category in more than one override uses the first override that lists it and has a format ticked. An override with no categories, or with nothing ticked, is ignored. Two edges to know about: a release that names two formats in its title and reports none (for example "[PDF] [CBZ]") can be accepted, and both files may then be imported; and the "(Graphic Novel)" allowance applies only to requests an override covers. Books in no override, books from other metadata providers, and audiobooks behave as before.
+A category can be in only one override; the settings page stops you picking it twice. An override with no categories, or with nothing ticked, is ignored. Two edges to know about: a release that names two formats in its title and reports none (for example "[PDF] [CBZ]") can be accepted, and both files may then be imported; and the "(Graphic Novel)" allowance applies only to requests an override covers. Books in no override, books from other metadata providers, and audiobooks behave as before.
 
 When nothing acceptable is found, the request stays **pending** like any other unmatched request. Admins see a line on its card in the activity sidebar, such as `Graphic Novel · CBZ, CBR only`, or `Graphic Novel · no enabled format` when every ticked format has been disabled. An admin can always fulfil the request by hand with any release.
 
