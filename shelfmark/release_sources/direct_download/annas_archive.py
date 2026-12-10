@@ -2036,7 +2036,7 @@ class AnnasArchiveProvider:
             isbn = plan.isbn_candidates[0] if plan.isbn_candidates else None
             if isbn:
                 logger.debug("Searching direct_download: isbn='%s', langs=%s", isbn, lang_filter)
-                filters = SearchFilters(isbn=[isbn])
+                filters = SearchFilters(isbn=[isbn], format=plan.formats)
                 filters.lang = lang_filter if lang_filter is not None else []
                 try:
                     results, isbn_total = search_books(isbn, filters)
@@ -2071,7 +2071,7 @@ class AnnasArchiveProvider:
                 break
 
             logger.debug("Searching direct_download: title_author='%s', langs=%s", query, langs)
-            filters = SearchFilters(lang=langs if langs is not None else [])
+            filters = SearchFilters(lang=langs if langs is not None else [], format=plan.formats)
             try:
                 books, title_total = search_books(query, filters)
                 self._total_results = title_total
@@ -2102,7 +2102,7 @@ class AnnasArchiveProvider:
 
                 logger.debug("Searching direct_download: title_author='%s', langs=[]", query)
                 try:
-                    books, _ = search_books(query, SearchFilters())
+                    books, _ = search_books(query, SearchFilters(format=plan.formats))
                     for bi in books:
                         if bi.id not in seen_ids:
                             seen_ids.add(bi.id)

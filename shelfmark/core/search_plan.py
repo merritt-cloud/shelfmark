@@ -48,6 +48,8 @@ class ReleaseSearchPlan:
     manual_query: str | None = None
     indexers: list[str] | None = None  # Indexer names for Prowlarr (overrides settings)
     source_filters: SearchFilters | None = None
+    # Formats a source should ask for instead of the global list (a category override).
+    formats: list[str] | None = None
 
     @property
     def primary_query(self) -> str:
@@ -172,6 +174,7 @@ def build_release_search_plan(
     indexers: list[str] | None = None,
     source_filters: SearchFilters | None = None,
     user_id: int | None = None,
+    formats: list[str] | None = None,
 ) -> ReleaseSearchPlan:
     """Build normalized search variants shared across release sources.
 
@@ -200,6 +203,7 @@ def build_release_search_plan(
             manual_query=resolved_manual_query,
             indexers=indexers,
             source_filters=source_filters,
+            formats=formats,
         )
 
     isbn_candidates: list[str] = []
@@ -256,4 +260,5 @@ def build_release_search_plan(
         manual_query=None,
         indexers=indexers,
         source_filters=source_filters,
+        formats=formats,
     )

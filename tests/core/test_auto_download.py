@@ -4501,9 +4501,11 @@ class TestCategoryFormatOverride:
         )
         _stub_provider(self.monkeypatch, book or _saga())
         self.searched: list[str] = []
+        self.search_kwargs: list[dict] = []
 
-        def _search(source_name, _book, **_kwargs):
+        def _search(source_name, _book, **kwargs):
             self.searched.append(source_name)
+            self.search_kwargs.append(kwargs)
             return None, by_source.get(source_name, []), None
 
         self.monkeypatch.setattr(auto_download, "search_source_releases", _search)
@@ -4526,6 +4528,23 @@ class TestCategoryFormatOverride:
 
     def _book_data(self, user_db, row):
         return user_db.get_request(row["id"])["book_data"]
+
+    def test_the_search_is_asked_for_the_overrides_formats(self, user_db):
+        self._rule("cbz", "cbr")
+
+        self._run(user_db, self._request(user_db), {"first": [_saga_release("cbz")]})
+
+        (kwargs,) = self.search_kwargs
+        assert kwargs["formats"] == ["cbz", "cbr"]
+        assert kwargs.get("source_filters") is None
+
+    def test_without_an_override_the_search_is_not_given_formats(self, user_db):
+        self._no_rule()
+
+        self._run(user_db, self._request(user_db), {"first": [_saga_release("epub")]})
+
+        (kwargs,) = self.search_kwargs
+        assert kwargs.get("formats") is None
 
     def test_without_an_override_the_usual_ranking_picks_the_epub(self, user_db):
         self._no_rule()

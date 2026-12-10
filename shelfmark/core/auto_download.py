@@ -1861,6 +1861,7 @@ def auto_download_request(
                 expand_search=True,
                 content_type=content_type,
                 user_id=coerce_int(request_row.get("user_id"), 0) or None,
+                formats=list(rule.formats) if rule is not None else None,
             )
             if search_error:
                 source_errors.append(f"{source_name}: {search_error}")

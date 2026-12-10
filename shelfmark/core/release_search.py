@@ -38,6 +38,7 @@ def search_source_releases(
     source_filters: SearchFilters | None = None,
     user_id: int | None = None,
     include_error_detail: bool = True,
+    formats: list[str] | None = None,
 ) -> tuple[ReleaseSource | None, list[Release], str | None]:
     """Search a single release source, returning any error instead of raising.
 
@@ -63,6 +64,7 @@ def search_source_releases(
             indexers=indexers,
             source_filters=source_filters,
             user_id=user_id,
+            formats=formats,
         )
 
         if plan.source_filters is not None:

@@ -465,3 +465,53 @@ def test_search_books_keeps_server_language_matches_when_path_language_disabled(
     # AA already narrowed by &lang=; its free-text language cells must not be re-matched.
     assert "&lang=en" in captured_url["url"]
     assert [record.id for record in records] == ["rec-multi", "rec-unknown"]
+
+
+def _ext_values(url: str) -> list[str]:
+    return parse_qs(urlparse(url).query)["ext"]
+
+
+def _plan_formats_search(monkeypatch, formats):
+    """Run a title search through the source with the page fetch stubbed; returns the URLs."""
+    urls = _record_search_pages(monkeypatch, "No files found.")
+    _enable_direct_download(monkeypatch)
+    monkeypatch.setattr(aa, "get_supported_formats", lambda: ["epub", "pdf", "cbz", "cbr"])
+    book = BookMetadata(
+        provider="hardcover", provider_id="1", title="Saga", authors=["Brian K. Vaughan"]
+    )
+    plan = build_release_search_plan(book, formats=formats)
+    DirectDownloadSource().search(book, plan, expand_search=True)
+    return urls
+
+
+def test_a_plan_with_formats_queries_annas_archive_for_those_formats_only(monkeypatch):
+    urls = _plan_formats_search(monkeypatch, ["cbz", "cbr"])
+
+    assert urls
+    assert all(_ext_values(url) == ["cbz", "cbr"] for url in urls)
+
+
+def test_a_plan_without_formats_queries_with_the_global_list(monkeypatch):
+    urls = _plan_formats_search(monkeypatch, None)
+
+    assert urls
+    assert all(_ext_values(url) == ["epub", "pdf", "cbz", "cbr"] for url in urls)
+
+
+def test_explicit_search_filters_still_win_over_plan_formats(monkeypatch):
+    urls = _record_search_pages(monkeypatch, "No files found.")
+    _enable_direct_download(monkeypatch)
+    book = BookMetadata(
+        provider="hardcover", provider_id="1", title="Saga", authors=["Brian K. Vaughan"]
+    )
+    plan = build_release_search_plan(
+        book,
+        manual_query="saga",
+        source_filters=SearchFilters(format=["pdf"]),
+        formats=["cbz"],
+    )
+
+    DirectDownloadSource().search(book, plan)
+
+    assert urls
+    assert all(_ext_values(url) == ["pdf"] for url in urls)
