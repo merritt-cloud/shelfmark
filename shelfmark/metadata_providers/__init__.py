@@ -210,6 +210,7 @@ class BookMetadata:
     subtitle: str | None = None  # Book subtitle, if any
     search_title: str | None = None  # Cleaner title for search queries (provider-specific)
     search_author: str | None = None  # Cleaner author for search queries (provider-specific)
+    category: str | None = None  # Category slug (e.g. "graphic_novel"); only Hardcover sets it
 
     # Cover aspect ratio hint for the frontend ("portrait" or "square")
     cover_aspect: str | None = None

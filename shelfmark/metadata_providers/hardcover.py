@@ -18,6 +18,7 @@ from urllib3.util import Retry
 
 from shelfmark.core.cache import cache_key, cacheable, get_metadata_cache
 from shelfmark.core.config import config as app_config
+from shelfmark.core.format_rules import category_slug
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.request_helpers import coerce_bool, coerce_int, normalize_optional_text
 from shelfmark.core.settings_registry import (
@@ -2701,6 +2702,7 @@ class HardcoverProvider(MetadataProvider):
                 headline
                 description
                 pages
+                book_category_id
                 cached_image
                 cached_tags
                 cached_contributors
@@ -3218,6 +3220,7 @@ class HardcoverProvider(MetadataProvider):
             search_title=_compute_search_title(title, subtitle, series_name=series_name),
             search_author=search_author,
             provider_display_name="Hardcover",
+            category=category_slug(book.get("book_category_id")),
             authors=authors,
             isbn_10=isbn_10,
             isbn_13=isbn_13,
