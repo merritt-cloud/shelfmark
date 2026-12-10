@@ -247,31 +247,6 @@ def hardcover_sync_settings() -> list[SettingsField]:
             options=_ebook_source_options,
             default=[],
         ),
-        HeadingField(
-            key="category_formats_heading",
-            title="Formats by Hardcover category",
-            description=(
-                "Limit automatic ebook downloads to chosen formats for some Hardcover "
-                "categories, for example CBZ and CBR for graphic novels. An override replaces "
-                "Supported Book Formats for requests in its categories: only the ticked formats "
-                "are accepted. Anna's Archive is asked for those formats only; other sources are "
-                "searched as usual and their results are filtered. The order is used to choose "
-                "between releases from the same source; source priority still comes first, so a "
-                "lower-ranked format from an earlier source is taken before a higher-ranked one "
-                "from a later source. A request with no acceptable release stays pending for an "
-                "admin. The category comes from Hardcover and can be wrong; a book in no "
-                "override is handled as usual."
-            ),
-        ),
-        TableField(
-            key=CATEGORY_FORMATS_KEY,
-            label="Overrides",
-            columns=_category_formats_columns,
-            default=[],
-            add_label="Add override",
-            env_supported=False,
-            empty_message="No overrides. Every category uses Supported Book Formats.",
-        ),
         NumberField(
             key="AUTO_DOWNLOAD_MIN_SEEDERS",
             label="Minimum seeders (torrents)",
@@ -371,6 +346,24 @@ def hardcover_sync_settings() -> list[SettingsField]:
             default=67,
             min_value=0,
             max_value=100,
+        ),
+        HeadingField(
+            key="category_formats_heading",
+            title="Formats by Hardcover category",
+            description=(
+                "Accept only the ticked formats for books in the chosen Hardcover categories, "
+                "for example CBZ and CBR for graphic novels. Drag to rank them; source "
+                "priority still comes first. If nothing matches, the request stays pending."
+            ),
+        ),
+        TableField(
+            key=CATEGORY_FORMATS_KEY,
+            label="Overrides",
+            columns=_category_formats_columns,
+            default=[],
+            add_label="Add override",
+            env_supported=False,
+            empty_message="No overrides. Every category uses Supported Book Formats.",
         ),
         ActionButton(
             key="sync_now_admin",

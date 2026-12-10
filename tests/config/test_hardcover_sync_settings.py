@@ -147,14 +147,14 @@ def test_a_format_without_a_known_label_is_labelled_by_its_upper_cased_id(monkey
     assert formats["options"] == [{"value": "lit", "label": "LIT"}]
 
 
-def test_the_table_sits_after_the_ebook_source_priority():
+def test_the_overrides_are_their_own_section_after_the_download_settings():
     tab = settings_registry.get_settings_tab("hardcover_sync")
     keys = [f.key for f in tab.fields if hasattr(f, "key")]
 
-    assert keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS") > keys.index(
-        "AUTO_DOWNLOAD_EBOOK_SOURCE_PRIORITY"
-    )
-    assert keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS") < keys.index("AUTO_DOWNLOAD_MIN_SEEDERS")
+    table = keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS")
+    assert keys[table - 1] == "category_formats_heading"
+    assert table > keys.index("AUTO_DOWNLOAD_AUDIOBOOK_MIN_SIZE_PERCENT")
+    assert table < keys.index("sync_now_admin")
 
 
 def test_a_saved_override_round_trips_through_the_settings_registry(tmp_path, monkeypatch):
