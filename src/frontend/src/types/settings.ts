@@ -171,6 +171,7 @@ export interface TableFieldConfig extends BaseField {
   columns: TableFieldColumn[];
   addLabel?: string;
   emptyMessage?: string;
+  collapsible?: boolean;
 }
 
 export interface HeadingFieldConfig {

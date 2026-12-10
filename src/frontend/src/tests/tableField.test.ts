@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildRowEntries, normalizeOrderedValue } from '../components/settings/fields/TableField';
+import {
+  buildRowEntries,
+  normalizeOrderedValue,
+  summarizeRow,
+} from '../components/settings/fields/TableField';
+import type { TableFieldColumn } from '../types/settings';
 
 describe('TableField row entries', () => {
   it('keeps keys stable when controlled row values are replaced', () => {
@@ -70,5 +75,86 @@ describe('TableField ordered list column', () => {
 
   it.each([undefined, null, '', 'cbz', {}])('reads %p as an empty list', (value) => {
     expect(normalizeOrderedValue(value)).toEqual([]);
+  });
+});
+
+describe('TableField row summary', () => {
+  const columns: TableFieldColumn[] = [
+    {
+      key: 'categories',
+      label: 'Categories',
+      type: 'multiselect',
+      options: [
+        { value: 'graphic_novel', label: 'Graphic Novel' },
+        { value: 'light_novel', label: 'Light Novel' },
+      ],
+    },
+    {
+      key: 'formats',
+      label: 'Formats',
+      type: 'orderedlist',
+      options: [
+        { value: 'epub', label: 'EPUB' },
+        { value: 'cbz', label: 'CBZ' },
+        { value: 'cbr', label: 'CBR' },
+      ],
+    },
+  ];
+
+  it('summarises categories and the ticked formats in their saved order', () => {
+    expect(
+      summarizeRow(
+        {
+          categories: ['light_novel', 'graphic_novel'],
+          formats: [
+            { id: 'epub', enabled: false },
+            { id: 'cbr', enabled: true },
+            { id: 'cbz', enabled: true },
+          ],
+        },
+        columns,
+      ),
+    ).toBe('Graphic Novel, Light Novel · CBR, CBZ');
+  });
+
+  it('skips a column with nothing chosen', () => {
+    expect(summarizeRow({ categories: ['graphic_novel'], formats: [] }, columns)).toBe(
+      'Graphic Novel',
+    );
+  });
+
+  it('is empty for a blank row', () => {
+    expect(
+      summarizeRow({ categories: [], formats: [{ id: 'cbz', enabled: false }] }, columns),
+    ).toBe('');
+  });
+
+  it('falls back to the raw id when an option is gone', () => {
+    expect(
+      summarizeRow({ categories: ['manga'], formats: [{ id: 'cb7', enabled: true }] }, columns),
+    ).toBe('manga · cb7');
+  });
+
+  it('never shows a password cell', () => {
+    expect(
+      summarizeRow({ host: 'qbittorrent', secret: 'hunter2' }, [
+        {
+          key: 'host',
+          label: 'Client',
+          type: 'select',
+          options: [{ value: 'qbittorrent', label: 'qBittorrent' }],
+        },
+        { key: 'secret', label: 'Password', type: 'password' },
+      ]),
+    ).toBe('qBittorrent');
+  });
+
+  it('shows text, and a checkbox by its label only when ticked', () => {
+    const cols: TableFieldColumn[] = [
+      { key: 'path', label: 'Path', type: 'path' },
+      { key: 'on', label: 'Enabled', type: 'checkbox' },
+    ];
+    expect(summarizeRow({ path: ' /books ', on: true }, cols)).toBe('/books · Enabled');
+    expect(summarizeRow({ path: '/books', on: false }, cols)).toBe('/books');
   });
 });

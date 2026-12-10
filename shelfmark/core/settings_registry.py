@@ -160,6 +160,8 @@ class TableField(FieldBase):
 
     add_label: str = "Add"
     empty_message: str = ""
+    # Saved rows fold to a one-line summary; the frontend expands a row to edit it.
+    collapsible: bool = False
 
 
 @dataclass
@@ -1175,6 +1177,7 @@ def serialize_field(
         result["columns"] = columns
         result["addLabel"] = field.add_label
         result["emptyMessage"] = field.empty_message
+        result["collapsible"] = field.collapsible
     elif isinstance(field, ActionButton):
         result["style"] = field.style
         result["description"] = field.description

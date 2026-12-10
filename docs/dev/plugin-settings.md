@@ -208,6 +208,8 @@ TableField(
 )
 ```
 
+Set `collapsible=True` on a table whose rows are tall. A saved row then shows as one summary line (each column's chosen values, joined with " · ") and a chevron expands it for editing; a row added in the UI starts expanded. Which rows are open is not saved. A `password` cell is never part of the summary.
+
 A column with `"type": "orderedlist"` shows the same drag-to-order, toggle-per-item list as `OrderableListField` inside the cell. Its `options` use `{"value": ..., "label": ...}` (and an optional `description`), like a `select` column. The cell value is a list of `{"id": ..., "enabled": ...}` objects in priority order, using each option's `value` as the `id`. An option missing from a cell's value shows as unticked, so a new row starts with every option off:
 
 ```python
