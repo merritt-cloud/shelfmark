@@ -434,3 +434,75 @@ describe('activityCardModel', () => {
     ]);
   });
 });
+
+const requestWith = (
+  bookData: Record<string, unknown>,
+  isAdmin = true,
+  visualStatus: ActivityItem['visualStatus'] = 'pending',
+) =>
+  buildActivityCardModel(
+    makeItem({
+      kind: 'request',
+      visualStatus,
+      requestId: 42,
+      downloadBookId: undefined,
+      requestRecord: {
+        id: 42,
+        user_id: 7,
+        status: visualStatus === 'fulfilled' ? 'fulfilled' : 'pending',
+        source_hint: null,
+        content_type: 'ebook',
+        request_level: 'book',
+        policy_mode: 'request_book',
+        book_data: bookData,
+        release_data: null,
+        note: null,
+        admin_note: null,
+        reviewed_by: null,
+        reviewed_at: null,
+        created_at: '2026-02-13T12:00:00Z',
+        updated_at: '2026-02-13T12:00:00Z',
+        username: 'reader',
+      },
+    }),
+    isAdmin,
+  );
+
+describe('buildActivityCardModel format override line', () => {
+  it('shows the format override on a pending request for an admin', () => {
+    const rule = { category: 'graphic_novel', label: 'Graphic Novel', formats: ['cbz', 'cbr'] };
+    expect(requestWith({ format_rule: rule }).formatRuleLine).toBe('Graphic Novel · CBZ, CBR only');
+  });
+
+  it('shows nothing when the request has no override', () => {
+    expect(requestWith({ title: 'Dune' }).formatRuleLine).toBeUndefined();
+  });
+
+  it('does not show the override to a non-admin', () => {
+    const rule = { category: 'graphic_novel', label: 'Graphic Novel', formats: ['cbz'] };
+    expect(requestWith({ format_rule: rule }, false).formatRuleLine).toBeUndefined();
+  });
+
+  it('does not show the override once the request is no longer pending', () => {
+    const rule = { category: 'graphic_novel', label: 'Graphic Novel', formats: ['cbz'] };
+    expect(requestWith({ format_rule: rule }, true, 'fulfilled').formatRuleLine).toBeUndefined();
+  });
+
+  it('says so when the override has no enabled format', () => {
+    const rule = { category: 'graphic_novel', label: 'Graphic Novel', formats: [] };
+    expect(requestWith({ format_rule: rule }).formatRuleLine).toBe(
+      'Graphic Novel · no enabled format',
+    );
+  });
+
+  it.each([
+    null,
+    'x',
+    {},
+    { label: 'Graphic Novel' },
+    { label: '', formats: ['cbz'] },
+    { label: 'X', formats: [1] },
+  ])('ignores a malformed override record %p', (rule) => {
+    expect(requestWith({ format_rule: rule }).formatRuleLine).toBeUndefined();
+  });
+});

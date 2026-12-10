@@ -1,5 +1,6 @@
 import type { RequestRecord } from '../../types';
 import {
+  formatRuleLine,
   isAutomaticNote,
   isRetryingAutomatically,
   stripAutomaticMarker,
@@ -40,6 +41,7 @@ interface ActivityCardBadge {
 interface ActivityCardModel {
   badges: ActivityCardBadge[];
   noteLine?: string;
+  formatRuleLine?: string;
   actions: ActivityCardAction[];
 }
 
@@ -310,6 +312,10 @@ export const buildActivityCardModel = (item: ActivityItem, isAdmin: boolean): Ac
   return {
     badges: buildBadges(item, isAdmin),
     noteLine: buildRequestNoteLine(item, isAdmin),
+    formatRuleLine:
+      isAdmin && item.kind === 'request' && item.visualStatus === 'pending'
+        ? formatRuleLine(item.requestRecord?.book_data)
+        : undefined,
     actions: buildActions(item, isAdmin),
   };
 };

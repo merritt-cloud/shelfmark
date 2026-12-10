@@ -906,6 +906,12 @@ export const ActivityCard = ({
             </p>
           )}
 
+          {model.formatRuleLine && (
+            <p className="mt-0.5 truncate text-[11px] opacity-60" title={model.formatRuleLine}>
+              {model.formatRuleLine}
+            </p>
+          )}
+
           <div className="mt-1.5 flex min-w-0 items-center gap-2">
             {model.badges.map((badge, index) => {
               const badgeId = `${badge.key}-${index}`;

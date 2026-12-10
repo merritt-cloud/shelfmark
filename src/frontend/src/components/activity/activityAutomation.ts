@@ -11,6 +11,30 @@ export const isAutomaticNote = (note: string | null | undefined): boolean =>
 /** The note without its "[auto] " marker. */
 export const stripAutomaticMarker = (note: string): string => note.replace(AUTO_PREFIX, '').trim();
 
+/**
+ * The format override recorded on a pending request ("Graphic Novel · CBZ, CBR only"), so an admin
+ * can see why the automatic pass is not taking other formats. Anything malformed reads as none.
+ */
+export const formatRuleLine = (bookData: unknown): string | undefined => {
+  if (typeof bookData !== 'object' || bookData === null) {
+    return undefined;
+  }
+  const rule = (bookData as { format_rule?: unknown }).format_rule;
+  if (typeof rule !== 'object' || rule === null) {
+    return undefined;
+  }
+  const { label, formats } = rule as { label?: unknown; formats?: unknown };
+  if (typeof label !== 'string' || !label || !Array.isArray(formats)) {
+    return undefined;
+  }
+  if (!formats.every((format) => typeof format === 'string')) {
+    return undefined;
+  }
+  return formats.length
+    ? `${label} · ${formats.map((format: string) => format.toUpperCase()).join(', ')} only`
+    : `${label} · no enabled format`;
+};
+
 interface RetryFields {
   status?: string;
   admin_note?: string | null;
