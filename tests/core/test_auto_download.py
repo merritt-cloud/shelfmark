@@ -13,6 +13,7 @@ from shelfmark.core import (
     text_match,
 )
 from shelfmark.core.download_history_service import DownloadHistoryService
+from shelfmark.core.format_rules import FormatRule
 from shelfmark.core.search_deadline import SearchDeadline
 from shelfmark.core.user_db import UserDB
 from shelfmark.metadata_providers import BookMetadata
@@ -4423,3 +4424,321 @@ class TestOwnerPolicyGate:
         )
         expected = "pending" if reopened else "fulfilled"
         assert user_db.get_request(row["id"])["status"] == expected
+
+
+def _saga(**overrides):
+    fields = {
+        "title": "Saga, Volume 1",
+        "authors": ["Brian K. Vaughan"],
+        "category": "graphic_novel",
+    }
+    fields.update(overrides)
+    return _book(**fields)
+
+
+def _saga_release(fmt, **overrides):
+    fields = {
+        "source": "first",
+        "source_id": fmt or "plain",
+        "title": "Saga Volume 1 - Brian K. Vaughan",
+        "format": fmt,
+        "content_type": "ebook",
+    }
+    fields.update(overrides)
+    return _release(**fields)
+
+
+class TestCategoryFormatOverride:
+    """An admin's override limits an ebook request to its category's formats, best first."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        monkeypatch.setattr(auto_download, "app_config", _Config())
+        monkeypatch.setattr(
+            "shelfmark.core.library_index.is_in_library", lambda *_args, **_kwargs: False
+        )
+        monkeypatch.setattr(
+            "shelfmark.core.release_inspect_routes.inspect_release",
+            lambda _data: {"inspected": False, "plan": None},
+        )
+        self.monkeypatch = monkeypatch
+        self.rule_lookups = 0
+
+    def _set_rule(self, rule):
+        def _configured_rule(_book):
+            self.rule_lookups += 1
+            return rule
+
+        self.monkeypatch.setattr(auto_download, "configured_rule", _configured_rule)
+
+    def _rule(self, *formats):
+        self._set_rule(FormatRule("graphic_novel", "Graphic Novel", formats))
+
+    def _no_rule(self):
+        self._set_rule(None)
+
+    def _request(self, user_db, content_type="ebook", **book_data):
+        reader = user_db.create_user(username="reader", role="user")
+        return user_db.create_request(
+            user_id=reader["id"],
+            content_type=content_type,
+            request_level="book",
+            policy_mode="request_book",
+            book_data={
+                "title": "Saga, Volume 1",
+                "author": "Brian K. Vaughan",
+                "provider": "hardcover",
+                "provider_id": "42",
+                "content_type": content_type,
+                **book_data,
+            },
+        )
+
+    def _run(self, user_db, row, by_source, *, content_type="ebook", book=None):
+        """Run one request against `by_source` ({source: releases}); returns (outcome, queued)."""
+        admin = user_db.get_user(username="admin") or user_db.create_user(
+            username="admin", role="admin"
+        )
+        _stub_provider(self.monkeypatch, book or _saga())
+        self.searched: list[str] = []
+
+        def _search(source_name, _book, **_kwargs):
+            self.searched.append(source_name)
+            return None, by_source.get(source_name, []), None
+
+        self.monkeypatch.setattr(auto_download, "search_source_releases", _search)
+        queued: list[str] = []
+
+        def _queue(release_data, _priority, *, user_id, username):
+            queued.append(release_data["source_id"])
+            return True, None
+
+        outcome = auto_download.auto_download_request(
+            user_db,
+            user_db.get_request(row["id"]),
+            sources=list(by_source),
+            content_type=content_type,
+            min_seeders=1,
+            queue_release=_queue,
+            admin_user_id=admin["id"],
+        )
+        return outcome, queued
+
+    def _book_data(self, user_db, row):
+        return user_db.get_request(row["id"])["book_data"]
+
+    def test_without_an_override_the_usual_ranking_picks_the_epub(self, user_db):
+        self._no_rule()
+        releases = [_saga_release("pdf"), _saga_release("epub"), _saga_release("cbz")]
+
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": releases})
+
+        assert (outcome.status, queued) == ("queued", ["epub"])
+
+    def test_without_an_override_nothing_is_recorded_on_the_request(self, user_db):
+        self._no_rule()
+        row = self._request(user_db)
+
+        self._run(user_db, row, {"first": [_saga_release("epub")]})
+
+        assert "format_rule" not in self._book_data(user_db, row)
+
+    def test_a_cbz_is_chosen_over_a_pdf_and_an_epub(self, user_db):
+        self._rule("cbz", "cbr")
+        releases = [
+            _saga_release("pdf", extra={"downloads": 900}),
+            _saga_release("epub", extra={"downloads": 800}),
+            _saga_release("cbz", extra={"downloads": 1}),
+        ]
+
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": releases})
+
+        assert (outcome.status, queued) == ("queued", ["cbz"])
+
+    def test_only_other_formats_leaves_the_request_pending(self, user_db):
+        self._rule("cbz", "cbr")
+        row = self._request(user_db)
+
+        outcome, queued = self._run(
+            user_db, row, {"first": [_saga_release("pdf"), _saga_release("epub")]}
+        )
+
+        assert outcome.status == "no_match"
+        assert outcome.detail == "no CBZ or CBR release found (Graphic Novel)"
+        assert queued == []
+        assert user_db.get_request(row["id"])["status"] == "pending"
+
+    @pytest.mark.parametrize(
+        ("formats", "expected"), [(("cbr", "cbz"), "cbr"), (("cbz", "cbr"), "cbz")]
+    )
+    def test_the_order_of_the_override_decides_between_two_accepted_formats(
+        self, user_db, formats, expected
+    ):
+        self._rule(*formats)
+        releases = [_saga_release("cbz", seeders=50), _saga_release("cbr", seeders=1)]
+
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": releases})
+
+        assert (outcome.status, queued) == ("queued", [expected])
+
+    def test_a_format_named_only_in_the_title_counts(self, user_db):
+        self._rule("cbz")
+        release = _saga_release(None, title="Saga Volume 1 - Brian K. Vaughan [CBZ]")
+
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": [release]})
+
+        assert (outcome.status, queued) == ("queued", ["plain"])
+
+    def test_an_ebook_release_with_no_format_anywhere_is_passed_over(self, user_db):
+        self._rule("cbz")
+
+        outcome, queued = self._run(
+            user_db, self._request(user_db), {"first": [_saga_release(None)]}
+        )
+
+        assert (outcome.status, queued) == ("no_match", [])
+
+    def test_the_same_release_is_accepted_without_an_override(self, user_db):
+        self._no_rule()
+
+        outcome, queued = self._run(
+            user_db, self._request(user_db), {"first": [_saga_release(None)]}
+        )
+
+        assert (outcome.status, queued) == ("queued", ["plain"])
+
+    def test_the_first_source_with_an_accepted_format_wins(self, user_db):
+        self._rule("cbz", "cbr")
+        by_source = {
+            "a": [_saga_release("cbr", source="a")],
+            "b": [_saga_release("cbz", source="b")],
+        }
+
+        outcome, queued = self._run(user_db, self._request(user_db), by_source)
+
+        assert (outcome.status, outcome.source, queued) == ("queued", "a", ["cbr"])
+
+    def test_a_source_with_only_other_formats_is_skipped_for_the_next(self, user_db):
+        self._rule("cbz")
+        by_source = {
+            "a": [_saga_release("pdf", source="a")],
+            "b": [_saga_release("cbz", source="b")],
+        }
+
+        outcome, queued = self._run(user_db, self._request(user_db), by_source)
+
+        assert (outcome.status, outcome.source, queued) == ("queued", "b", ["cbz"])
+
+    def test_a_release_that_already_failed_is_not_replaced_by_another_format(self, user_db):
+        self._rule("cbz")
+        row = self._request(user_db, failed_releases=[{"source": "first", "source_id": "cbz"}])
+
+        outcome, queued = self._run(
+            user_db, row, {"first": [_saga_release("cbz"), _saga_release("pdf")]}
+        )
+
+        assert (outcome.status, outcome.detail) == (
+            "no_match",
+            "no CBZ release found (Graphic Novel)",
+        )
+        assert queued == []
+
+    def test_an_override_with_no_enabled_format_waits_without_searching(self, user_db):
+        self._rule()
+
+        outcome, queued = self._run(
+            user_db, self._request(user_db), {"first": [_saga_release("cbz")]}
+        )
+
+        assert outcome.status == "no_match"
+        assert outcome.detail == "no enabled format in the Graphic Novel override"
+        assert (self.searched, queued) == ([], [])
+
+    @pytest.mark.parametrize(("fmt", "status"), [("cbz", "queued"), ("pdf", "no_match")])
+    def test_the_override_is_recorded_on_the_request(self, user_db, fmt, status):
+        self._rule("cbz", "cbr")
+        row = self._request(user_db)
+
+        outcome, _queued = self._run(user_db, row, {"first": [_saga_release(fmt)]})
+
+        assert outcome.status == status
+        assert self._book_data(user_db, row)["format_rule"] == {
+            "category": "graphic_novel",
+            "label": "Graphic Novel",
+            "formats": ["cbz", "cbr"],
+        }
+
+    def test_a_changed_override_replaces_the_record_and_a_removed_one_clears_it(self, user_db):
+        failed = [{"source": "first", "source_id": "gone"}]
+        backoff = {"no_match_passes": 2, "last_searched_at": "2026-12-01T00:00:00+00:00"}
+        row = self._request(user_db, failed_releases=failed, search_backoff=backoff)
+        releases = {"first": [_saga_release("pdf")]}
+
+        self._rule("cbz")
+        self._run(user_db, row, releases)
+        self._rule("cbr")
+        self._run(user_db, row, releases)
+        assert self._book_data(user_db, row)["format_rule"]["formats"] == ["cbr"]
+
+        self._no_rule()
+        self._run(user_db, row, {"first": []})
+        book_data = self._book_data(user_db, row)
+        assert "format_rule" not in book_data
+        assert book_data["failed_releases"] == failed
+        assert book_data["search_backoff"] == backoff
+
+    def test_an_unchanged_override_is_not_written_again(self, user_db, monkeypatch):
+        self._rule("cbz")
+        row = self._request(user_db)
+        self._run(user_db, row, {"first": []})
+        writes: list[int] = []
+        real_update = user_db.update_request
+        monkeypatch.setattr(
+            user_db,
+            "update_request",
+            lambda request_id, **kwargs: (
+                writes.append(request_id) or real_update(request_id, **kwargs)
+            ),
+        )
+
+        self._run(user_db, row, {"first": []})
+
+        assert writes == []
+
+    def test_graphic_novel_in_a_release_name_is_fine_for_a_graphic_novel(self):
+        release = _saga_release("cbz", title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan")
+
+        assert auto_download.strict_match(
+            release, _saga(), content_type="ebook", ebook_formats={"cbz"}
+        )
+
+    @pytest.mark.parametrize("category", [None, "book"])
+    def test_graphic_novel_in_a_release_name_still_rules_it_out_for_a_book(self, category):
+        release = _saga_release("cbz", title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan")
+
+        assert not auto_download.strict_match(
+            release, _saga(category=category), content_type="ebook", ebook_formats={"cbz"}
+        )
+
+    def test_a_study_guide_is_still_a_derivative_for_a_graphic_novel(self):
+        release = _saga_release("cbz", title="Saga Volume 1 (Study Guide) - Brian K. Vaughan")
+
+        assert not auto_download.strict_match(
+            release, _saga(), content_type="ebook", ebook_formats={"cbz"}
+        )
+
+    def test_an_audiobook_request_ignores_overrides(self, user_db):
+        self._rule("cbz")
+        row = self._request(user_db, content_type="audiobook")
+
+        outcome, queued = self._run(
+            user_db,
+            row,
+            {"first": [_release(source="first")]},
+            content_type="audiobook",
+            book=_book(),
+        )
+
+        assert (outcome.status, queued) == ("queued", ["rel-1"])
+        assert self.rule_lookups == 0
+        assert "format_rule" not in self._book_data(user_db, row)

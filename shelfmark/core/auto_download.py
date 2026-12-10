@@ -28,6 +28,13 @@ from typing import TYPE_CHECKING, Any
 
 from shelfmark.core import search_deadline
 from shelfmark.core.config import config as app_config
+from shelfmark.core.format_rules import (
+    configured_rule,
+    no_match_detail,
+    rule_allows,
+    rule_rank,
+    rule_record,
+)
 from shelfmark.core.hardcover_scheduler import cycle_expired, cycle_remaining
 from shelfmark.core.logger import setup_logger
 from shelfmark.core.models import QueueStatus
@@ -69,6 +76,7 @@ from shelfmark.download.postprocess.policy import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from shelfmark.core.format_rules import FormatRule
     from shelfmark.core.user_db import UserDB
     from shelfmark.metadata_providers import BookMetadata
     from shelfmark.release_sources import Release
@@ -221,6 +229,8 @@ _DERIVATIVE_MARKERS = frozenset(
     }
 )
 _DERIVATIVE_PHRASES = re.compile(r"\bstudy\s+guide\b|\bgraphic\s+novel\b", re.IGNORECASE)
+# A graphic novel's own releases call it one; only for any other book is it an adaptation.
+_GRAPHIC_NOVEL = re.compile(r"\bgraphic\s+novel\b", re.IGNORECASE)
 # "Unabridged" and "Un-Abridged" describe a full recording of the work. Dropped before the
 # markers are read so the hyphenated form does not split into "abridged".
 _UNABRIDGED = re.compile(r"\bun-?\s?abridged\b", re.IGNORECASE)
@@ -237,6 +247,8 @@ def _names_derivative(book: BookMetadata, release_title: str | None) -> bool:
     text = _UNABRIDGED.sub(" ", release_title or "")
     if (set(_tokens(text)) & _DERIVATIVE_MARKERS) - set(_tokens(title)):
         return True
+    if book.category == "graphic_novel":
+        text = _GRAPHIC_NOVEL.sub(" ", text)
     return bool(_DERIVATIVE_PHRASES.search(text)) and not _DERIVATIVE_PHRASES.search(title)
 
 
@@ -569,11 +581,15 @@ def _peer_rank(release: Release) -> tuple[int, int, int]:
     )
 
 
-def _release_sort_key(release: Release, content_type: str) -> tuple[int, ...]:
+def _release_sort_key(
+    release: Release, content_type: str, rule: FormatRule | None = None
+) -> tuple[int, ...]:
     """Best format first, then the copy others chose (download count, then seeders), then how
-    well the peer can serve it (Soulseek), then size."""
+    well the peer can serve it (Soulseek), then size. An override's order decides the format."""
     if content_type == "audiobook":
         rank = _FORMAT_RANK.get(_audiobook_format(release), 0)
+    elif rule is not None:
+        rank = rule_rank(release, rule)
     else:
         rank = _EBOOK_FORMAT_RANK.get((release.format or "").strip().lower(), 0)
     return (
@@ -998,6 +1014,33 @@ def _record_library_check(user_db: UserDB, request_id: int, now: datetime) -> No
         )
     except Exception:  # noqa: BLE001 - bookkeeping must never take the pass with it
         logger.debug("auto-download: could not note the library check for request %s", request_id)
+
+
+# The override a request was last searched under, so its card can say why it is still waiting.
+FORMAT_RULE_KEY = "format_rule"  # in book_data, beside ``search_backoff``
+
+
+def _record_format_rule(user_db: UserDB, request_id: int, rule: FormatRule | None) -> None:
+    """Note the override the request is searched under, or clear a note no longer true.
+
+    Best effort, like the search backoff: the note only explains the wait.
+    """
+    try:
+        current = user_db.get_request(request_id)
+        if current is None or current.get("status") != RequestStatus.PENDING:
+            return
+        book_data = current.get("book_data")
+        if not isinstance(book_data, dict):
+            return
+        record = rule_record(rule) if rule is not None else None
+        if book_data.get(FORMAT_RULE_KEY) == record:
+            return
+        rest = {key: value for key, value in book_data.items() if key != FORMAT_RULE_KEY}
+        if record is not None:
+            rest[FORMAT_RULE_KEY] = record
+        user_db.update_request(request_id, book_data=rest)
+    except Exception:  # noqa: BLE001 - bookkeeping must never take the pass with it
+        logger.debug("auto-download: could not note the format rule for request %s", request_id)
 
 
 RETRY_DAYS_SETTING = "AUTO_DOWNLOAD_RETRY_DAYS"
@@ -1783,6 +1826,14 @@ def auto_download_request(
 
     audiobook_formats = _audiobook_formats()
     ebook_formats = _ebook_formats()
+    rule = None
+    if content_type != "audiobook":
+        rule = configured_rule(book)
+        _record_format_rule(user_db, request_id, rule)
+    if rule is not None:
+        if not rule.formats:
+            return AutoDownloadOutcome(request_id, "no_match", no_match_detail(rule))
+        ebook_formats = set(rule.formats)
     languages = _wanted_languages(coerce_int(request_row.get("user_id"), 0) or None)
     # Releases that already failed for this request, so a retry does not pick the same one. Only
     # those whose failure is recent: an older one is given another chance (None keeps all).
@@ -1821,6 +1872,9 @@ def auto_download_request(
                 "languages": languages,
             }
             releases = [r for r in releases if (r.source, r.source_id) not in failed_releases]
+            if rule is not None:
+                # Before the author lookups, so none is spent on a format that cannot be taken.
+                releases = [r for r in releases if rule_allows(r, rule)]
             if not any(
                 strict_match(release, searched_book, **match_kwargs) for release in releases
             ):
@@ -1835,7 +1889,7 @@ def auto_download_request(
             chosen = None
             release_data: dict[str, Any] = {}
             ranked = sorted(
-                candidates, key=lambda r: _release_sort_key(r, content_type), reverse=True
+                candidates, key=lambda r: _release_sort_key(r, content_type, rule), reverse=True
             )
             thin = _undersized_copies(ranked, content_type)
             ranked = _demote_undersized(ranked, content_type)
@@ -1921,7 +1975,8 @@ def auto_download_request(
         logger.info("auto-download: request %s (%s): only multi-book packs", request_id, book.title)
         return AutoDownloadOutcome(request_id, "no_match", "only multi-book packs found")
     logger.info("auto-download: no strict match for request %s (%s)", request_id, book.title)
-    return AutoDownloadOutcome(request_id, "no_match", "no strict match across sources")
+    detail = no_match_detail(rule) if rule is not None else "no strict match across sources"
+    return AutoDownloadOutcome(request_id, "no_match", detail)
 
 
 FAILURE_RETRY_MINUTES_SETTING = "AUTO_DOWNLOAD_FAILURE_RETRY_MINUTES"
