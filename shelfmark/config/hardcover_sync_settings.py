@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from shelfmark.core.format_rules import CATEGORY_FORMATS_KEY, category_options
+from shelfmark.core.formats import get_supported_formats
 from shelfmark.core.settings_registry import (
     ActionButton,
     CheckboxField,
@@ -13,6 +15,7 @@ from shelfmark.core.settings_registry import (
     PasswordField,
     SelectField,
     SettingsField,
+    TableField,
     register_settings,
 )
 
@@ -52,6 +55,31 @@ def _source_options(content_type: str) -> list[dict[str, Any]]:
             }
         )
     return options
+
+
+def _category_formats_columns() -> list[dict[str, Any]]:
+    """Columns of the overrides table; the format choices follow Supported Book Formats."""
+    from shelfmark.config.settings import _FORMAT_OPTIONS
+
+    labels = {option["value"]: option["label"] for option in _FORMAT_OPTIONS}
+    return [
+        {
+            "key": "categories",
+            "label": "Categories",
+            "type": "multiselect",
+            "options": category_options(),
+            "placeholder": "Select categories...",
+        },
+        {
+            "key": "formats",
+            "label": "Formats (drag to order)",
+            "type": "orderedlist",
+            "options": [
+                {"value": fmt, "label": labels.get(fmt, fmt.upper())}
+                for fmt in get_supported_formats()
+            ],
+        },
+    ]
 
 
 def _audiobook_source_options() -> list[dict[str, Any]]:
@@ -218,6 +246,29 @@ def hardcover_sync_settings() -> list[SettingsField]:
             ),
             options=_ebook_source_options,
             default=[],
+        ),
+        HeadingField(
+            key="category_formats_heading",
+            title="Formats by Hardcover category",
+            description=(
+                "Limit automatic ebook downloads to chosen formats for some Hardcover "
+                "categories, for example CBZ and CBR for graphic novels. An override replaces "
+                "Supported Book Formats for requests in its categories: sources are searched "
+                "for the ticked formats only, and nothing else is accepted. The order is used "
+                "to choose between releases from the same source; source priority still comes "
+                "first, so a lower-ranked format from an earlier source is taken before a "
+                "higher-ranked one from a later source. A request with no acceptable release "
+                "stays pending for an admin. The category comes from Hardcover and can be "
+                "wrong; a book in no override is handled as usual."
+            ),
+        ),
+        TableField(
+            key=CATEGORY_FORMATS_KEY,
+            label="Overrides",
+            columns=_category_formats_columns,
+            default=[],
+            add_label="Add override",
+            empty_message="No overrides. Every category uses Supported Book Formats.",
         ),
         NumberField(
             key="AUTO_DOWNLOAD_MIN_SEEDERS",

@@ -104,3 +104,88 @@ def test_request_as_offers_both_and_ebook_sources_have_their_own_priority_list()
     assert values == {"audiobook", "ebook", "both"}
     assert "AUTO_DOWNLOAD_EBOOK_SOURCE_PRIORITY" in fields
     assert fields["AUTO_DOWNLOAD_EBOOK_SOURCE_PRIORITY"].default == []
+
+
+def test_category_formats_table_is_registered_and_empty_by_default():
+    field = _field_map()["AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+
+    assert isinstance(field, settings_registry.TableField)
+    assert field.default == []
+    assert field.add_label == "Add override"
+
+
+def test_category_formats_columns_offer_the_categories_and_the_supported_formats(monkeypatch):
+    monkeypatch.setattr(
+        "shelfmark.config.hardcover_sync_settings.get_supported_formats",
+        lambda: ["epub", "cbz", "cbr"],
+    )
+    field = _field_map()["AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+
+    columns = field.columns() if callable(field.columns) else field.columns
+    by_key = {column["key"]: column for column in columns}
+
+    assert by_key["categories"]["type"] == "multiselect"
+    assert len(by_key["categories"]["options"]) == 10
+    assert {"value": "graphic_novel", "label": "Graphic Novel"} in by_key["categories"]["options"]
+    assert by_key["formats"]["type"] == "orderedlist"
+    assert by_key["formats"]["options"] == [
+        {"value": "epub", "label": "EPUB"},
+        {"value": "cbz", "label": "CBZ"},
+        {"value": "cbr", "label": "CBR"},
+    ]
+
+
+def test_a_format_without_a_known_label_is_labelled_by_its_upper_cased_id(monkeypatch):
+    monkeypatch.setattr(
+        "shelfmark.config.hardcover_sync_settings.get_supported_formats", lambda: ["lit"]
+    )
+    field = _field_map()["AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+
+    formats = next(column for column in field.columns() if column["key"] == "formats")
+
+    assert formats["options"] == [{"value": "lit", "label": "LIT"}]
+
+
+def test_the_table_sits_after_the_ebook_source_priority():
+    tab = settings_registry.get_settings_tab("hardcover_sync")
+    keys = [f.key for f in tab.fields if hasattr(f, "key")]
+
+    assert keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS") > keys.index(
+        "AUTO_DOWNLOAD_EBOOK_SOURCE_PRIORITY"
+    )
+    assert keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS") < keys.index("AUTO_DOWNLOAD_MIN_SEEDERS")
+
+
+def test_a_saved_override_round_trips_through_the_settings_registry(tmp_path, monkeypatch):
+    from shelfmark.core import format_rules
+    from shelfmark.core.config import config
+    from shelfmark.metadata_providers import BookMetadata
+
+    # Work on copies of the shared config so the original state comes back afterwards.
+    monkeypatch.setattr(settings_registry, "_get_config_dir", lambda: tmp_path)
+    for name in ("_cache", "_field_map"):
+        monkeypatch.setattr(config, name, dict(getattr(config, name)))
+    for name in ("_loaded", "_last_refresh_time"):
+        monkeypatch.setattr(config, name, getattr(config, name))
+    monkeypatch.setattr(format_rules, "get_supported_formats", lambda: ["epub", "cbz", "cbr"])
+
+    rows = [
+        {
+            "categories": ["graphic_novel"],
+            "formats": [{"id": "cbr", "enabled": True}, {"id": "cbz", "enabled": True}],
+        }
+    ]
+    result = settings_registry.update_settings(
+        "hardcover_sync", {"AUTO_DOWNLOAD_CATEGORY_FORMATS": rows}
+    )
+
+    assert result["success"] is True
+    saved = settings_registry.load_config_file("hardcover_sync")
+    assert saved["AUTO_DOWNLOAD_CATEGORY_FORMATS"] == rows
+    field = _field_map()["AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+    shown = settings_registry.serialize_field(field, "hardcover_sync")["value"]
+    assert shown == rows
+    book = BookMetadata(
+        provider="hardcover", provider_id="1", title="Saga", category="graphic_novel"
+    )
+    assert format_rules.configured_rule(book).formats == ("cbr", "cbz")
