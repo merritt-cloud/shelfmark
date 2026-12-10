@@ -229,7 +229,7 @@ _DERIVATIVE_MARKERS = frozenset(
     }
 )
 _DERIVATIVE_PHRASES = re.compile(r"\bstudy\s+guide\b|\bgraphic\s+novel\b", re.IGNORECASE)
-# A graphic novel's own releases call it one; only for any other book is it an adaptation.
+# Under an override a graphic novel's own releases call it one; otherwise it marks an adaptation.
 _GRAPHIC_NOVEL = re.compile(r"\bgraphic\s+novel\b", re.IGNORECASE)
 # "Unabridged" and "Un-Abridged" describe a full recording of the work. Dropped before the
 # markers are read so the hyphenated form does not split into "abridged".
@@ -238,7 +238,9 @@ _UNABRIDGED = re.compile(r"\bun-?\s?abridged\b", re.IGNORECASE)
 _SLASH_SPLIT = re.compile(r"\s*/\s*")
 
 
-def _names_derivative(book: BookMetadata, release_title: str | None) -> bool:
+def _names_derivative(
+    book: BookMetadata, release_title: str | None, *, graphic_novel_is_the_work: bool = False
+) -> bool:
     """True when the release name marks a derivative of the work, in any segment.
 
     Words the requested title carries itself are not held against the release.
@@ -247,7 +249,7 @@ def _names_derivative(book: BookMetadata, release_title: str | None) -> bool:
     text = _UNABRIDGED.sub(" ", release_title or "")
     if (set(_tokens(text)) & _DERIVATIVE_MARKERS) - set(_tokens(title)):
         return True
-    if book.category == "graphic_novel":
+    if graphic_novel_is_the_work:
         text = _GRAPHIC_NOVEL.sub(" ", text)
     return bool(_DERIVATIVE_PHRASES.search(text)) and not _DERIVATIVE_PHRASES.search(title)
 
@@ -463,6 +465,7 @@ def strict_match(
     audiobook_formats: set[str] | None = None,
     ebook_formats: set[str] | None = None,
     languages: list[str] | None = None,
+    graphic_novel_is_the_work: bool = False,
 ) -> bool:
     """Return True only if the release confidently matches the requested book and format."""
     return _author_match(book, release) and _matches_besides_author(
@@ -473,6 +476,7 @@ def strict_match(
         audiobook_formats=audiobook_formats,
         ebook_formats=ebook_formats,
         languages=languages,
+        graphic_novel_is_the_work=graphic_novel_is_the_work,
     )
 
 
@@ -485,6 +489,7 @@ def _matches_besides_author(
     audiobook_formats: set[str] | None = None,
     ebook_formats: set[str] | None = None,
     languages: list[str] | None = None,
+    graphic_novel_is_the_work: bool = False,
 ) -> bool:
     """Every strict-match rule but the author one."""
     audio = audiobook_formats if audiobook_formats is not None else _audiobook_formats()
@@ -492,7 +497,9 @@ def _matches_besides_author(
     return (
         _title_match(book, release.title or "")
         and not _names_other_work(book, release.title)
-        and not _names_derivative(book, release.title)
+        and not _names_derivative(
+            book, release.title, graphic_novel_is_the_work=graphic_novel_is_the_work
+        )
         and not is_bundle_title(release.title, book.search_title or book.title)
         and not _listing_is_bundle(release, book)
         and _format_match(release, content_type, audio, ebook)
@@ -1829,7 +1836,9 @@ def auto_download_request(
     rule = None
     if content_type != "audiobook":
         rule = configured_rule(book)
-        _record_format_rule(user_db, request_id, rule)
+        # Nothing to record or to clear: skip the read.
+        if rule is not None or FORMAT_RULE_KEY in book_data:
+            _record_format_rule(user_db, request_id, rule)
     if rule is not None:
         if not rule.formats:
             return AutoDownloadOutcome(request_id, "no_match", no_match_detail(rule))
@@ -1871,6 +1880,9 @@ def auto_download_request(
                 "audiobook_formats": audiobook_formats,
                 "ebook_formats": ebook_formats,
                 "languages": languages,
+                # A graphic novel's releases name it one; only an override makes that the work.
+                "graphic_novel_is_the_work": rule is not None
+                and searched_book.category == "graphic_novel",
             }
             releases = [r for r in releases if (r.source, r.source_id) not in failed_releases]
             if rule is not None:

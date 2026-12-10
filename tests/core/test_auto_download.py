@@ -4724,27 +4724,67 @@ class TestCategoryFormatOverride:
 
         assert writes == []
 
-    def test_graphic_novel_in_a_release_name_is_fine_for_a_graphic_novel(self):
+    def test_graphic_novel_in_a_release_name_is_fine_for_a_graphic_novel_under_an_override(
+        self, user_db
+    ):
+        self._rule("cbz")
         release = _saga_release("cbz", title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan")
 
-        assert auto_download.strict_match(
-            release, _saga(), content_type="ebook", ebook_formats={"cbz"}
-        )
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": [release]})
 
-    @pytest.mark.parametrize("category", [None, "book"])
-    def test_graphic_novel_in_a_release_name_still_rules_it_out_for_a_book(self, category):
-        release = _saga_release("cbz", title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan")
+        assert (outcome.status, queued) == ("queued", ["cbz"])
 
-        assert not auto_download.strict_match(
-            release, _saga(category=category), content_type="ebook", ebook_formats={"cbz"}
+    def test_without_an_override_graphic_novel_in_a_release_name_still_rules_it_out(self, user_db):
+        self._no_rule()
+        release = _saga_release("epub", title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan")
+
+        outcome, queued = self._run(user_db, self._request(user_db), {"first": [release]})
+
+        assert (outcome.status, queued) == ("no_match", [])
+
+    def test_an_audiobook_request_gets_no_graphic_novel_exemption(self, user_db):
+        self._rule("cbz")
+        release = _saga_release(
+            "m4b",
+            title="Saga Volume 1 (Graphic Novel) - Brian K. Vaughan [M4B]",
+            content_type="audiobook",
         )
+        row = self._request(user_db, content_type="audiobook")
+
+        outcome, queued = self._run(user_db, row, {"first": [release]}, content_type="audiobook")
+
+        assert (outcome.status, queued) == ("no_match", [])
 
     def test_a_study_guide_is_still_a_derivative_for_a_graphic_novel(self):
         release = _saga_release("cbz", title="Saga Volume 1 (Study Guide) - Brian K. Vaughan")
 
         assert not auto_download.strict_match(
-            release, _saga(), content_type="ebook", ebook_formats={"cbz"}
+            release,
+            _saga(),
+            content_type="ebook",
+            ebook_formats={"cbz"},
+            graphic_novel_is_the_work=True,
         )
+
+    def test_without_an_override_or_a_stale_record_the_request_is_not_read_again(
+        self, user_db, monkeypatch
+    ):
+        self._no_rule()
+        recorded: list[int] = []
+        monkeypatch.setattr(
+            auto_download,
+            "_record_format_rule",
+            lambda _db, request_id, _rule: recorded.append(request_id),
+        )
+        row = self._request(user_db)
+
+        self._run(user_db, row, {"first": []})
+        assert recorded == []
+
+        stale = {"category": "graphic_novel", "label": "Graphic Novel", "formats": ["cbz"]}
+        user_db.update_request(row["id"], book_data={**row["book_data"], "format_rule": stale})
+        self._run(user_db, row, {"first": []})
+        assert recorded == [row["id"]]
 
     def test_an_audiobook_request_ignores_overrides(self, user_db):
         self._rule("cbz")
