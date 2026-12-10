@@ -347,25 +347,6 @@ def hardcover_sync_settings() -> list[SettingsField]:
             min_value=0,
             max_value=100,
         ),
-        HeadingField(
-            key="category_formats_heading",
-            title="Formats by Hardcover category",
-            description=(
-                "Accept only the ticked formats for books in the chosen Hardcover categories, "
-                "for example CBZ and CBR for graphic novels. Drag to rank them; source "
-                "priority still comes first. If nothing matches, the request stays pending."
-            ),
-        ),
-        TableField(
-            key=CATEGORY_FORMATS_KEY,
-            label="Overrides",
-            columns=_category_formats_columns,
-            default=[],
-            add_label="Add override",
-            collapsible=True,
-            env_supported=False,
-            empty_message="No overrides. Every category uses Supported Book Formats.",
-        ),
         ActionButton(
             key="sync_now_admin",
             label="Sync (admin)",
@@ -384,5 +365,24 @@ def hardcover_sync_settings() -> list[SettingsField]:
                 "auto-download for all pending Hardcover requests."
             ),
             callback=_sync_now,
+        ),
+        HeadingField(
+            key="category_formats_heading",
+            title="Formats by Hardcover category",
+            description=(
+                "Accept only the ticked formats for books in the chosen Hardcover categories, "
+                "for example CBZ and CBR for graphic novels. Drag to rank them; source "
+                "priority still comes first. If nothing matches, the request stays pending."
+            ),
+        ),
+        TableField(
+            key=CATEGORY_FORMATS_KEY,
+            label="Overrides",
+            columns=_category_formats_columns,
+            default=[],
+            add_label="Add override",
+            collapsible=True,
+            env_supported=False,
+            empty_message="No overrides. Every category uses Supported Book Formats.",
         ),
     ]

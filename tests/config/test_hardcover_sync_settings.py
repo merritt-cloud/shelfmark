@@ -153,14 +153,13 @@ def test_a_format_without_a_known_label_is_labelled_by_its_upper_cased_id(monkey
     assert formats["options"] == [{"value": "lit", "label": "LIT"}]
 
 
-def test_the_overrides_are_their_own_section_after_the_download_settings():
+def test_the_overrides_are_their_own_last_section_below_the_sync_buttons():
     tab = settings_registry.get_settings_tab("hardcover_sync")
     keys = [f.key for f in tab.fields if hasattr(f, "key")]
 
-    table = keys.index("AUTO_DOWNLOAD_CATEGORY_FORMATS")
-    assert keys[table - 1] == "category_formats_heading"
-    assert table > keys.index("AUTO_DOWNLOAD_AUDIOBOOK_MIN_SIZE_PERCENT")
-    assert table < keys.index("sync_now_admin")
+    # The sync buttons act on the whole tab; kept above so they do not read as part of this section.
+    assert keys[-2:] == ["category_formats_heading", "AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+    assert keys.index("sync_now") < keys.index("category_formats_heading")
 
 
 def test_a_saved_override_round_trips_through_the_settings_registry(tmp_path, monkeypatch):
