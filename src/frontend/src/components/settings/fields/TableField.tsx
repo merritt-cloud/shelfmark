@@ -4,11 +4,14 @@ import { useMemo, useRef, useState } from 'react';
 import { useDependencyEffect } from '../../../hooks/useMountEffect';
 import type {
   MultiSelectFieldConfig,
+  OrderableListFieldConfig,
+  OrderableListItem,
   TableFieldConfig,
   TableFieldColumn,
 } from '../../../types/settings';
 import { DropdownList } from '../../DropdownList';
 import { MultiSelectField } from './MultiSelectField';
+import { OrderableListField } from './OrderableListField';
 
 interface TableFieldProps {
   field: TableFieldConfig;
@@ -40,7 +43,7 @@ function defaultCellValue(column: TableFieldColumn): unknown {
   if (column.defaultValue !== undefined) {
     return column.defaultValue;
   }
-  if (column.type === 'multiselect') {
+  if (column.type === 'multiselect' || column.type === 'orderedlist') {
     return [];
   }
   if (column.type === 'checkbox') {
@@ -60,6 +63,28 @@ function normalizeMultiValue(value: unknown): string[] {
     return normalized ? [normalized] : [];
   }
   return [];
+}
+
+// Unlike a multiselect, an ordered list keeps unticked items: their place in the order is saved too.
+export function normalizeOrderedValue(value: unknown): OrderableListItem[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const items: OrderableListItem[] = [];
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== 'object' || entry === null || !('id' in entry)) {
+      continue;
+    }
+    const { id } = entry;
+    if (typeof id !== 'string' || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    items.push({ id, enabled: 'enabled' in entry && Boolean(entry.enabled) });
+  }
+  return items;
 }
 
 export function buildRowEntries(rows: Record<string, unknown>[], rowIds: string[]) {
@@ -344,6 +369,32 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
                           .filter((entry) => entry.length > 0);
                         updateCell(rowIndex, col.key, normalizedValues);
                       }}
+                      disabled={isDisabled}
+                    />
+                  </div>
+                );
+              }
+
+              if (col.type === 'orderedlist') {
+                const orderedListField: OrderableListFieldConfig = {
+                  type: 'OrderableListField',
+                  key: `${field.key}_${rowIndex}_${col.key}`,
+                  label: col.label,
+                  value: normalizeOrderedValue(cellValue),
+                  options: (col.options ?? []).map((opt) => ({
+                    id: opt.value,
+                    label: opt.label ?? opt.value,
+                    description: opt.description,
+                  })),
+                };
+
+                return (
+                  <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                    {mobileLabel}
+                    <OrderableListField
+                      field={orderedListField}
+                      value={orderedListField.value}
+                      onChange={(nextItems) => updateCell(rowIndex, col.key, nextItems)}
                       disabled={isDisabled}
                     />
                   </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildRowEntries } from '../components/settings/fields/TableField';
+import { buildRowEntries, normalizeOrderedValue } from '../components/settings/fields/TableField';
 
 describe('TableField row entries', () => {
   it('keeps keys stable when controlled row values are replaced', () => {
@@ -24,5 +24,51 @@ describe('TableField row entries', () => {
 
     expect(initialEntries[0].key).not.toBe(initialEntries[1].key);
     expect(remainingEntry.key).toBe(initialEntries[1].key);
+  });
+});
+
+describe('TableField ordered list column', () => {
+  it('keeps the saved order', () => {
+    expect(
+      normalizeOrderedValue([
+        { id: 'cbr', enabled: true },
+        { id: 'cbz', enabled: true },
+      ]),
+    ).toEqual([
+      { id: 'cbr', enabled: true },
+      { id: 'cbz', enabled: true },
+    ]);
+  });
+
+  it('keeps unticked items in place', () => {
+    expect(
+      normalizeOrderedValue([
+        { id: 'pdf', enabled: false },
+        { id: 'cbz', enabled: true },
+      ]),
+    ).toEqual([
+      { id: 'pdf', enabled: false },
+      { id: 'cbz', enabled: true },
+    ]);
+  });
+
+  it('treats a missing enabled flag as off', () => {
+    expect(normalizeOrderedValue([{ id: 'cbz' }])).toEqual([{ id: 'cbz', enabled: false }]);
+  });
+
+  it('drops entries that are not items and repeated ids', () => {
+    expect(
+      normalizeOrderedValue([
+        'cbz',
+        null,
+        { id: 5 },
+        { id: 'cbz', enabled: true },
+        { id: 'cbz', enabled: false },
+      ]),
+    ).toEqual([{ id: 'cbz', enabled: true }]);
+  });
+
+  it.each([undefined, null, '', 'cbz', {}])('reads %p as an empty list', (value) => {
+    expect(normalizeOrderedValue(value)).toEqual([]);
   });
 });

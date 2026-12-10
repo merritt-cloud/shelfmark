@@ -208,6 +208,25 @@ TableField(
 )
 ```
 
+A column with `"type": "orderedlist"` shows the same drag-to-order, toggle-per-item list as `OrderableListField` inside the cell. Its `options` use `{"value": ..., "label": ...}` (and an optional `description`), like a `select` column. The cell value is a list of `{"id": ..., "enabled": ...}` objects in priority order, using each option's `value` as the `id`. An option missing from a cell's value shows as unticked, so a new row starts with every option off:
+
+```python
+TableField(
+    key="MY_PLUGIN_FORMATS",
+    label="Formats by category",
+    columns=[
+        {"key": "categories", "label": "Categories", "type": "multiselect", "options": [...]},
+        {
+            "key": "formats",
+            "label": "Formats",
+            "type": "orderedlist",
+            "options": [{"value": "cbz", "label": "CBZ"}, {"value": "epub", "label": "EPUB"}],
+        },
+    ],
+    default=[{"categories": ["comics"], "formats": [{"id": "cbz", "enabled": True}]}],
+)
+```
+
 A column with `"type": "password"` is blank in the settings API response, and its value is restored from the saved row on a save or a Test, so the plugin has to declare it in `TABLE_SECRET_COLUMNS` in `shelfmark/core/table_secrets.py` together with the column the row is matched by (usually the address the secret belongs to). A row is matched on that address, and its other cells decide between saved rows that share one; position decides only when every row keeps its address and other cells, in the same order:
 
 ```python

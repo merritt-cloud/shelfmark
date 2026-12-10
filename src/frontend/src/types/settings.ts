@@ -146,7 +146,14 @@ interface TableFieldColumnOption {
   childOf?: string;
 }
 
-type TableFieldColumnType = 'text' | 'password' | 'select' | 'multiselect' | 'checkbox' | 'path';
+type TableFieldColumnType =
+  | 'text'
+  | 'password'
+  | 'select'
+  | 'multiselect'
+  | 'orderedlist'
+  | 'checkbox'
+  | 'path';
 
 export interface TableFieldColumn {
   key: string;
@@ -154,7 +161,7 @@ export interface TableFieldColumn {
   type: TableFieldColumnType;
   placeholder?: string;
   options?: TableFieldColumnOption[];
-  defaultValue?: string | string[] | boolean;
+  defaultValue?: string | string[] | boolean | OrderableListItem[];
   filterByField?: string;
 }
 
