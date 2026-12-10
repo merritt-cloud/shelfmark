@@ -358,7 +358,6 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
   }
 
   const isExpanded = (rowKey: string) => !collapsible || expandedIds.has(rowKey);
-  const showHeader = rowEntries.some(({ key }) => isExpanded(key));
 
   const removeButton = (rowIndex: number) => (
     <button
@@ -386,17 +385,19 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
 
   return (
     <div className="min-w-0 space-y-3" style={tableStyle}>
-      <div
-        className={`hidden ${showHeader ? 'sm:grid' : ''} ${gridTemplate} min-w-0 items-start gap-3 text-xs font-medium opacity-70`}
-      >
-        {collapsible && <div />}
-        {columns.map((col) => (
-          <div key={col.key} className="min-w-0 truncate">
-            {col.label}
-          </div>
-        ))}
-        <div />
-      </div>
+      {/* A collapsible row stacks its cells under their own labels, so it has no column header. */}
+      {!collapsible && (
+        <div
+          className={`hidden sm:grid ${gridTemplate} min-w-0 items-start gap-3 text-xs font-medium opacity-70`}
+        >
+          {columns.map((col) => (
+            <div key={col.key} className="min-w-0 truncate">
+              {col.label}
+            </div>
+          ))}
+          <div />
+        </div>
+      )}
 
       <div className="min-w-0 space-y-3">
         {rowEntries.map(({ row, key: rowKey }, rowIndex) => {
@@ -423,150 +424,166 @@ export const TableField = ({ field, value, onChange, disabled }: TableFieldProps
             );
           }
 
+          const cells = columns.map((col) => {
+            const cellValue = row[col.key];
+            const mobileLabel = (
+              <div className={`text-xs font-medium opacity-70 ${collapsible ? '' : 'sm:hidden'}`}>
+                {col.label}
+              </div>
+            );
+
+            if (col.type === 'checkbox') {
+              return (
+                <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                  {mobileLabel}
+                  <div className="pt-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cellValue)}
+                      onChange={(e) => updateCell(rowIndex, col.key, e.target.checked)}
+                      disabled={isDisabled}
+                      aria-label={`${col.label || col.key} row ${rowIndex + 1}`}
+                      className="h-4 w-4 rounded border-gray-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+              );
+            }
+
+            if (col.type === 'select') {
+              const options = getFilteredSelectOptions(col, row).map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+                description: opt.description,
+              }));
+
+              return (
+                <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                  {mobileLabel}
+                  {isDisabled ? (
+                    <div className="w-full cursor-not-allowed rounded-lg border border-(--border-muted) bg-(--bg-soft) px-3 py-2 text-sm opacity-60 shadow-sm">
+                      {options.find((o) => o.value === toPrimitiveString(cellValue))?.label ||
+                        'Select...'}
+                    </div>
+                  ) : (
+                    <DropdownList
+                      options={options}
+                      value={toPrimitiveString(cellValue)}
+                      onChange={(val) =>
+                        updateCell(rowIndex, col.key, Array.isArray(val) ? val[0] : val)
+                      }
+                      placeholder={col.placeholder || 'Select...'}
+                      widthClassName="w-full"
+                    />
+                  )}
+                </div>
+              );
+            }
+
+            if (col.type === 'multiselect') {
+              const options = getFilteredSelectOptions(col, row).map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+                description: opt.description,
+                childOf: opt.childOf,
+              }));
+              const selectedValues = normalizeMultiValue(cellValue).filter((entry) =>
+                options.some((option) => option.value === entry),
+              );
+              const multiSelectField: MultiSelectFieldConfig = {
+                type: 'MultiSelectField',
+                key: `${field.key}_${rowIndex}_${col.key}`,
+                label: col.label,
+                value: selectedValues,
+                options,
+                variant: 'dropdown',
+                placeholder: col.placeholder || 'Select...',
+              };
+
+              return (
+                <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                  {mobileLabel}
+                  <MultiSelectField
+                    field={multiSelectField}
+                    value={selectedValues}
+                    onChange={(nextValues) => {
+                      const normalizedValues = (nextValues ?? [])
+                        .map((entry) => entry.trim())
+                        .filter((entry) => entry.length > 0);
+                      updateCell(rowIndex, col.key, normalizedValues);
+                    }}
+                    disabled={isDisabled}
+                  />
+                </div>
+              );
+            }
+
+            if (col.type === 'orderedlist') {
+              const orderedListField: OrderableListFieldConfig = {
+                type: 'OrderableListField',
+                key: `${field.key}_${rowIndex}_${col.key}`,
+                label: col.label,
+                value: normalizeOrderedValue(cellValue),
+                options: (col.options ?? []).map((opt) => ({
+                  id: opt.value,
+                  label: opt.label ?? opt.value,
+                  description: opt.description,
+                })),
+              };
+
+              return (
+                <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                  {mobileLabel}
+                  <OrderableListField
+                    field={orderedListField}
+                    value={orderedListField.value}
+                    onChange={(nextItems) => updateCell(rowIndex, col.key, nextItems)}
+                    disabled={isDisabled}
+                  />
+                </div>
+              );
+            }
+
+            // text/password/path
+            return (
+              <div key={col.key} className="flex min-w-0 flex-col gap-1">
+                {mobileLabel}
+                <input
+                  type={col.type === 'password' ? 'password' : 'text'}
+                  value={toPrimitiveString(cellValue)}
+                  onChange={(e) => updateCell(rowIndex, col.key, e.target.value)}
+                  placeholder={col.placeholder}
+                  aria-label={`${col.label || col.key} row ${rowIndex + 1}`}
+                  disabled={isDisabled}
+                  className="w-full rounded-lg border border-(--border-muted) bg-(--bg-soft) px-3 py-2 text-sm transition-colors focus:border-sky-500 focus:ring-2 focus:ring-sky-500/50 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </div>
+            );
+          });
+
+          if (collapsible) {
+            // Chevron and remove button share the top line; the cells line up with the summary text.
+            return (
+              <div
+                key={rowKey}
+                className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_2rem] items-start gap-x-1 gap-y-3"
+                style={{ overflow: 'visible' }}
+              >
+                <div className="flex items-start pt-1.5">{chevronButton(rowKey, true)}</div>
+                <div className="flex min-w-0 flex-col gap-4">{cells}</div>
+                <div className="flex items-start pt-1.5">{removeButton(rowIndex)}</div>
+                <div className="col-span-full border-t border-(--border-muted) opacity-60" />
+              </div>
+            );
+          }
+
           return (
             <div
               key={rowKey}
               className={`grid grid-cols-1 ${gridTemplate} min-w-0 items-start gap-3`}
               style={{ overflow: 'visible' }}
             >
-              {collapsible && (
-                <div className="flex items-start pt-1.5">{chevronButton(rowKey, true)}</div>
-              )}
-              {columns.map((col) => {
-                const cellValue = row[col.key];
-
-                const mobileLabel = (
-                  <div className="text-xs font-medium opacity-70 sm:hidden">{col.label}</div>
-                );
-
-                if (col.type === 'checkbox') {
-                  return (
-                    <div key={col.key} className="flex min-w-0 flex-col gap-1">
-                      {mobileLabel}
-                      <div className="pt-2">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(cellValue)}
-                          onChange={(e) => updateCell(rowIndex, col.key, e.target.checked)}
-                          disabled={isDisabled}
-                          aria-label={`${col.label || col.key} row ${rowIndex + 1}`}
-                          className="h-4 w-4 rounded border-gray-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
-                        />
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (col.type === 'select') {
-                  const options = getFilteredSelectOptions(col, row).map((opt) => ({
-                    value: opt.value,
-                    label: opt.label,
-                    description: opt.description,
-                  }));
-
-                  return (
-                    <div key={col.key} className="flex min-w-0 flex-col gap-1">
-                      {mobileLabel}
-                      {isDisabled ? (
-                        <div className="w-full cursor-not-allowed rounded-lg border border-(--border-muted) bg-(--bg-soft) px-3 py-2 text-sm opacity-60 shadow-sm">
-                          {options.find((o) => o.value === toPrimitiveString(cellValue))?.label ||
-                            'Select...'}
-                        </div>
-                      ) : (
-                        <DropdownList
-                          options={options}
-                          value={toPrimitiveString(cellValue)}
-                          onChange={(val) =>
-                            updateCell(rowIndex, col.key, Array.isArray(val) ? val[0] : val)
-                          }
-                          placeholder={col.placeholder || 'Select...'}
-                          widthClassName="w-full"
-                        />
-                      )}
-                    </div>
-                  );
-                }
-
-                if (col.type === 'multiselect') {
-                  const options = getFilteredSelectOptions(col, row).map((opt) => ({
-                    value: opt.value,
-                    label: opt.label,
-                    description: opt.description,
-                    childOf: opt.childOf,
-                  }));
-                  const selectedValues = normalizeMultiValue(cellValue).filter((entry) =>
-                    options.some((option) => option.value === entry),
-                  );
-                  const multiSelectField: MultiSelectFieldConfig = {
-                    type: 'MultiSelectField',
-                    key: `${field.key}_${rowIndex}_${col.key}`,
-                    label: col.label,
-                    value: selectedValues,
-                    options,
-                    variant: 'dropdown',
-                    placeholder: col.placeholder || 'Select...',
-                  };
-
-                  return (
-                    <div key={col.key} className="flex min-w-0 flex-col gap-1">
-                      {mobileLabel}
-                      <MultiSelectField
-                        field={multiSelectField}
-                        value={selectedValues}
-                        onChange={(nextValues) => {
-                          const normalizedValues = (nextValues ?? [])
-                            .map((entry) => entry.trim())
-                            .filter((entry) => entry.length > 0);
-                          updateCell(rowIndex, col.key, normalizedValues);
-                        }}
-                        disabled={isDisabled}
-                      />
-                    </div>
-                  );
-                }
-
-                if (col.type === 'orderedlist') {
-                  const orderedListField: OrderableListFieldConfig = {
-                    type: 'OrderableListField',
-                    key: `${field.key}_${rowIndex}_${col.key}`,
-                    label: col.label,
-                    value: normalizeOrderedValue(cellValue),
-                    options: (col.options ?? []).map((opt) => ({
-                      id: opt.value,
-                      label: opt.label ?? opt.value,
-                      description: opt.description,
-                    })),
-                  };
-
-                  return (
-                    <div key={col.key} className="flex min-w-0 flex-col gap-1">
-                      {mobileLabel}
-                      <OrderableListField
-                        field={orderedListField}
-                        value={orderedListField.value}
-                        onChange={(nextItems) => updateCell(rowIndex, col.key, nextItems)}
-                        disabled={isDisabled}
-                      />
-                    </div>
-                  );
-                }
-
-                // text/password/path
-                return (
-                  <div key={col.key} className="flex min-w-0 flex-col gap-1">
-                    {mobileLabel}
-                    <input
-                      type={col.type === 'password' ? 'password' : 'text'}
-                      value={toPrimitiveString(cellValue)}
-                      onChange={(e) => updateCell(rowIndex, col.key, e.target.value)}
-                      placeholder={col.placeholder}
-                      aria-label={`${col.label || col.key} row ${rowIndex + 1}`}
-                      disabled={isDisabled}
-                      className="w-full rounded-lg border border-(--border-muted) bg-(--bg-soft) px-3 py-2 text-sm transition-colors focus:border-sky-500 focus:ring-2 focus:ring-sky-500/50 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
-                    />
-                  </div>
-                );
-              })}
+              {cells}
 
               <div className="flex items-start pt-1.5">{removeButton(rowIndex)}</div>
 
