@@ -115,6 +115,12 @@ def test_category_formats_table_is_registered_and_empty_by_default():
     assert field.env_supported is False
 
 
+def test_the_overrides_table_collapses_its_rows():
+    field = _field_map()["AUTO_DOWNLOAD_CATEGORY_FORMATS"]
+
+    assert field.collapsible is True
+
+
 def test_category_formats_columns_offer_the_categories_and_the_supported_formats(monkeypatch):
     monkeypatch.setattr(
         "shelfmark.config.hardcover_sync_settings.get_supported_formats",

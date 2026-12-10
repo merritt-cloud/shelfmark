@@ -362,6 +362,7 @@ def hardcover_sync_settings() -> list[SettingsField]:
             columns=_category_formats_columns,
             default=[],
             add_label="Add override",
+            collapsible=True,
             env_supported=False,
             empty_message="No overrides. Every category uses Supported Book Formats.",
         ),
