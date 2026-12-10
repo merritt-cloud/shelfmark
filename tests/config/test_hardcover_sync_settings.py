@@ -112,6 +112,7 @@ def test_category_formats_table_is_registered_and_empty_by_default():
     assert isinstance(field, settings_registry.TableField)
     assert field.default == []
     assert field.add_label == "Add override"
+    assert field.env_supported is False
 
 
 def test_category_formats_columns_offer_the_categories_and_the_supported_formats(monkeypatch):

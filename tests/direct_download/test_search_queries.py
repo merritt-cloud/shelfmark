@@ -498,7 +498,7 @@ def test_a_plan_without_formats_queries_with_the_global_list(monkeypatch):
     assert all(_ext_values(url) == ["epub", "pdf", "cbz", "cbr"] for url in urls)
 
 
-def test_explicit_search_filters_still_win_over_plan_formats(monkeypatch):
+def test_a_search_with_explicit_filters_ignores_the_plan_formats(monkeypatch):
     urls = _record_search_pages(monkeypatch, "No files found.")
     _enable_direct_download(monkeypatch)
     book = BookMetadata(
