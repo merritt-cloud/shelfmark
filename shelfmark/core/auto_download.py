@@ -59,14 +59,19 @@ from shelfmark.core.text_match import (
     author_surname,
     canonical_numeral,
     extra_work_tokens,
+    fold,
     is_bundle_title,
     normalize_numerals,
     significant_tokens,
+    significant_tokens_match,
+    significant_volume_tokens,
     strip_alternate_title,
-    title_tokens_match,
 )
+
+# Release names are read with "Vol. 6", "Volume 6" and "v06" as one marker and a number,
+# so every title comparison here, and every guard after it, sees the same words.
 from shelfmark.core.text_match import (
-    numeral_tokens as _tokens,
+    volume_tokens as _tokens,
 )
 from shelfmark.core.utils import AUDIOBOOK_FORMATS
 from shelfmark.download.postprocess.policy import (
@@ -203,12 +208,15 @@ def _author_surname_tokens(book: BookMetadata) -> list[str]:
     return ([primary] if primary else []) + _coauthor_surnames(book)
 
 
-def _title_match(book: BookMetadata, release_title: str) -> bool:
-    return title_tokens_match(
-        book.search_title or book.title,
-        set(_tokens(release_title)),
-        TITLE_MATCH_THRESHOLD,
+def _holds_title(title: str | None, text: str | None) -> bool:
+    """True when enough of the title's significant words appear in ``text``."""
+    return significant_tokens_match(
+        significant_volume_tokens(title), set(_tokens(text)), TITLE_MATCH_THRESHOLD
     )
+
+
+def _title_match(book: BookMetadata, release_title: str) -> bool:
+    return _holds_title(book.search_title or book.title, release_title)
 
 
 def _author_match(book: BookMetadata, release: Release) -> bool:
@@ -384,8 +392,7 @@ def _segments_name_other_work(text: str, title: str, context: set[str], series: 
     holding = [
         seg
         for seg in segments
-        if title_tokens_match(title, set(_tokens(seg)), TITLE_MATCH_THRESHOLD)
-        and not _is_series_label(_tokens(seg), title_tokens, series)
+        if _holds_title(title, seg) and not _is_series_label(_tokens(seg), title_tokens, series)
     ]
     # A title the separators split apart ("Star Wars: Thrawn") is judged whole.
     return all(
@@ -426,16 +433,54 @@ def _names_other_work(book: BookMetadata, release_title: str | None) -> bool:
     series = set(_tokens(book.series_name))
     text = release_title or ""
     parts = [part for part in _SLASH_SPLIT.split(text) if part.strip()]
-    holding_parts = [
-        part
-        for part in parts
-        if title_tokens_match(title, set(_tokens(part)), TITLE_MATCH_THRESHOLD)
-    ]
+    holding_parts = [part for part in parts if _holds_title(title, part)]
     if len(holding_parts) > 1 and any(
         _segments_name_other_work(part, title, context, series) for part in holding_parts
     ):
         return True
     return _segments_name_other_work(text, title, context, series)
+
+
+# Two numbers joined as a range or a list, either with or without its volume marker:
+# "v01-06", "Vol. 5 & Vol. 6", "6, 7", "1 thru 6". Up to three digits, so a year range
+# ("2020-2022") or a chapter range ("c001-c006", the number glued to its letter) is not one.
+_NUMBER_RUN = re.compile(
+    r"(?<!\w)(?:v|vol|volume)?\.?\s*(\d{1,3})"
+    r"\s*(?:[-–—&+,]|\band\b|\bto\b|\bthru\b|\bthrough\b)\s*"
+    r"(?:v|vol|volume)?\.?\s*(\d{1,3})(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _volume_numbers(text: str | None) -> set[str]:
+    """The numbers that follow a volume marker: {"6"} for "Vol. 6", "Volume 06" or "v6"."""
+    toks = _tokens(text)
+    return {nxt for tok, nxt in zip(toks, toks[1:], strict=False) if tok == "vol" and nxt.isdigit()}
+
+
+def _names_other_volume(book: BookMetadata, release_title: str | None) -> bool:
+    """True when a release for a numbered volume names another volume or a run of them.
+
+    The title match and the sequel-number guard look at the words after the title, so a
+    pack that puts another number before the wanted one ("v01-06", "v05 + v06") passed as
+    volume 6, and its file was then labelled as volume 6. For a book whose title carries a
+    volume marker, every marker in the release name must carry that number, and that
+    number must not open or close a range or list. The whole name is read, since a pack
+    splits across separators ("v06 - v07"). A run the book's own title spells out is its
+    own. Books without a marker are not judged here.
+    """
+    titles = [t for t in (book.title, book.search_title) if t]
+    wanted = set().union(*(_volume_numbers(t) for t in titles))
+    if not wanted:
+        return False
+    if not _volume_numbers(release_title) <= wanted:
+        return True
+    own = " ".join(fold(t) for t in titles)
+    return any(
+        {canonical_numeral(run.group(1)), canonical_numeral(run.group(2))} & wanted
+        and fold(run.group(0)) not in own
+        for run in _NUMBER_RUN.finditer(release_title or "")
+    )
 
 
 def _seeders_ok(release: Release, min_seeders: int) -> bool:
@@ -456,7 +501,9 @@ def _listing_is_bundle(release: Release, book: BookMetadata) -> bool:
     book.
     """
     raw = release.extra.get("title_raw") if isinstance(release.extra, dict) else None
-    return isinstance(raw, str) and is_bundle_title(raw, book.search_title or book.title)
+    return isinstance(raw, str) and (
+        is_bundle_title(raw, book.search_title or book.title) or _names_other_volume(book, raw)
+    )
 
 
 # Languages whose titles are not written in Latin letters. When one of these is wanted, a title
@@ -569,6 +616,7 @@ def _matches_besides_author(
     return (
         _title_match(book, release.title or "")
         and not _names_other_work(book, release.title)
+        and not _names_other_volume(book, release.title)
         and not _names_derivative(
             book, release.title, graphic_novel_is_the_work=graphic_novel_is_the_work
         )
