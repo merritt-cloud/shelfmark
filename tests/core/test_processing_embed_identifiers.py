@@ -177,6 +177,35 @@ def test_a_usenet_clients_file_is_never_modified(dirs):
     assert list(dirs["tmp"].iterdir()) == []
 
 
+def test_a_soulseek_file_inside_the_temp_folder_is_not_rewritten_in_place(dirs):
+    """slskd's non-isolated single file is slskd's own, though it sets no original path.
+
+    The original's bytes are read when the transfer is handed the files, right after the
+    embed step: the pipeline's later cleanup of a TMP_DIR input is not this step's doing.
+    """
+    from shelfmark.download.postprocess.transfer import transfer_book_files
+
+    client_dir = dirs["tmp"] / "slskd" / "downloads"
+    client_dir.mkdir(parents=True)
+    original = _build_epub(client_dir / "Some.Release.epub")
+    original_bytes = original.read_bytes()
+    task = _task(task_id="slskd-embed", source="slskd", search_mode=SearchMode.UNIVERSAL)
+    seen: list[tuple[list[Path], bytes]] = []
+
+    def _spy(files, **kwargs):
+        seen.append((list(files), original.read_bytes()))
+        return transfer_book_files(files, **kwargs)
+
+    with patch("shelfmark.download.postprocess.pipeline.transfer_book_files", _spy):
+        result, _ = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    assert HARDCOVER_LINE in _opf(Path(result))
+    [([delivered], original_at_transfer)] = seen
+    assert delivered != original
+    assert original_at_transfer == original_bytes
+
+
 def test_an_epub_extracted_from_a_torrents_archive_is_rewritten_where_it_was_extracted(
     dirs, transferred
 ):

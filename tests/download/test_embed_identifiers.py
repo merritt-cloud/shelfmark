@@ -1364,6 +1364,61 @@ def test_a_download_client_file_in_the_workspace_but_outside_a_staging_dir_is_no
     assert result.substituted is True
 
 
+def test_a_direct_download_in_the_temp_folder_is_still_rewritten_in_place(workspace):
+    book = build_epub(workspace / "abc123.epub", opf_v2())
+
+    result = _run_step([book], _task(source="direct_download"), tmp_dir=workspace)
+
+    assert result.files == [book]
+    assert result.substituted is False
+    assert result.cleanup_paths == []
+    assert b"hardcover-id" in read_member(book, "OEBPS/content.opf")
+    assert sorted(p.name for p in workspace.iterdir()) == ["abc123.epub"]
+
+
+def test_a_soulseek_file_inside_the_temp_folder_is_not_owned(workspace):
+    """slskd's non-isolated single file sets no original path and is not an external client."""
+    client_dir = workspace / "slskd" / "downloads"
+    client_dir.mkdir(parents=True)
+    book = build_epub(client_dir / "Book.epub", opf_v2())
+    original = book.read_bytes()
+
+    result = _run_step([book], _task(source="slskd"), tmp_dir=workspace)
+
+    assert book.read_bytes() == original
+    assert result.substituted is True
+    [copy] = result.files
+    assert copy != book
+    assert b"hardcover-id" in read_member(copy, "OEBPS/content.opf")
+
+
+def test_a_file_from_an_unknown_source_is_not_rewritten_in_place(workspace):
+    book = build_epub(workspace / "book.epub", opf_v2())
+    original = book.read_bytes()
+
+    result = _run_step([book], _task(source="no_such_source"), tmp_dir=workspace)
+
+    assert book.read_bytes() == original
+    assert result.substituted is True
+    [copy] = result.files
+    assert copy != book
+    assert b"hardcover-id" in read_member(copy, "OEBPS/content.opf")
+
+
+def test_an_error_while_deciding_ownership_counts_as_not_owned(workspace):
+    book = build_epub(workspace / "book.epub", opf_v2())
+    original = book.read_bytes()
+
+    with patch("shelfmark.release_sources.get_handler", side_effect=RuntimeError("registry broke")):
+        result = _run_step([book], _task(), tmp_dir=workspace)
+
+    assert book.read_bytes() == original
+    assert result.substituted is True
+    [copy] = result.files
+    assert copy != book
+    assert b"hardcover-id" in read_member(copy, "OEBPS/content.opf")
+
+
 def test_a_hardlinked_file_inside_the_workspace_is_not_owned(tmp_path, workspace):
     book = build_epub(workspace / "book.epub", opf_v2())
     elsewhere = tmp_path / "linked.epub"

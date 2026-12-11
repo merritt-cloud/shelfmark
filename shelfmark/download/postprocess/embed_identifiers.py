@@ -723,20 +723,29 @@ def embed_identifiers_in_epub(
 # --- the step in the folder output ---------------------------------------------------
 
 
-def _from_download_client(task: DownloadTask) -> bool:
-    """Whether the task hands over a download client's own files (torrent, usenet, slskd)."""
-    if task.original_download_path or task.source == "prowlarr":
-        return True
-    # Imported in this order: the handler modules import base_handler themselves.
-    from shelfmark.release_sources import get_handler
+def _downloaded_by_shelfmark(task: DownloadTask) -> bool:
+    """Whether Shelfmark itself downloaded the task's file into TMP_DIR.
 
+    Fails safe: an unknown source, a missing handler or any error counts as not ours.
+    """
+    if task.original_download_path:
+        return False
     try:
-        handler = get_handler(task.source)
-    except ValueError:
-        return True  # An unknown source is not known to be ours.
-    from shelfmark.download.clients.base_handler import ExternalClientHandler
+        # Imported here, as before: the handler modules import the download package.
+        from shelfmark.release_sources import get_handler
+        from shelfmark.release_sources.direct_download.handler import DirectDownloadHandler
+        from shelfmark.release_sources.irc.handler import IRCDownloadHandler
+        from shelfmark.release_sources.libgen.handler import LibgenHandler
+        from shelfmark.release_sources.webshare.handler import WebshareHandler
 
-    return isinstance(handler, ExternalClientHandler)
+        # The orchestrator runs get_handler(task.source), so the handler's exact class
+        # names who wrote the file. These are the handlers that write a fresh file into
+        # TMP_DIR themselves; every other handler (download clients, slskd, a subclass,
+        # one added later) hands over files that may belong to someone else.
+        own = (DirectDownloadHandler, IRCDownloadHandler, LibgenHandler, WebshareHandler)
+        return type(get_handler(task.source)) in own
+    except Exception:  # noqa: BLE001 - deciding must never fail; not ours means a copy
+        return False
 
 
 def _is_shelfmark_copy(path: Path, task: DownloadTask, staging_dirs: Sequence[Path]) -> bool:
@@ -744,9 +753,9 @@ def _is_shelfmark_copy(path: Path, task: DownloadTask, staging_dirs: Sequence[Pa
 
     Only files in the managed workspace (TMP_DIR: direct downloads, extracted archives)
     can be Shelfmark's, and a file linked from somewhere else or under the client's path
-    never is. A download client's task delivers the client's own files and sets no
-    original path for usenet, while the client may still write inside TMP_DIR, so such
-    a file is Shelfmark's only inside a directory Shelfmark created for this task.
+    never is. Inside TMP_DIR a file is Shelfmark's only when Shelfmark downloaded it
+    itself or it sits in a directory Shelfmark created for this task: a download client
+    (usenet, slskd) may write inside TMP_DIR without setting an original path.
     """
     if path.is_symlink() or not is_managed_workspace_path(path):
         return False
@@ -756,7 +765,7 @@ def _is_shelfmark_copy(path: Path, task: DownloadTask, staging_dirs: Sequence[Pa
             original = run_blocking_io(Path(task.original_download_path).resolve)
             if resolved == original or original in resolved.parents:
                 return False
-        if _from_download_client(task) and not any(
+        if not _downloaded_by_shelfmark(task) and not any(
             is_managed_workspace_path(directory)
             and run_blocking_io(directory.resolve) in resolved.parents
             for directory in staging_dirs

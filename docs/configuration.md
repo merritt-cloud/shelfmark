@@ -127,7 +127,7 @@ Turn on **Write the requested book's ids into EPUB files** (`EMBED_REQUEST_IDENT
 
 - Only EPUB files downloaded for a request of a Hardcover book are touched. Other formats, and downloads without such a request, are delivered as before.
 - It runs before the file reaches the destination, so an ingest folder's watcher only ever sees the finished file.
-- The original file from a torrent, a hardlink source or a usenet client is never altered: Shelfmark writes a modified copy, delivers that copy and then removes it, whether the delivery succeeded, failed or was cancelled.
+- The file is rewritten directly only when Shelfmark downloaded it itself (or extracted it from an archive into its own folder). A file from any download client is never altered: Shelfmark writes a modified copy, delivers that copy and then removes it, whether the delivery succeeded, failed or was cancelled.
 - A download whose file was replaced by such a copy is copied to the destination, not hardlinked.
 - When the file belongs to a download client, only a single-file download, or a multi-file download filed with Rename Only or None, gets the ids. A multi-file download filed with Rename and Organize, or a multi-book pack, is delivered unchanged, because a copy would change how it is named.
 - An EPUB that cannot be read safely is delivered unchanged, with a warning in the log. The download never fails because of this step.
