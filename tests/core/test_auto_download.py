@@ -284,10 +284,78 @@ class TestCoAuthorMatch:
 
         assert _strict(release, GOOD_OMENS) is False
 
-    def test_a_co_author_in_the_indexer_name_counts(self):
+    def test_a_co_author_named_only_in_the_indexer_name_is_no_evidence(self):
+        # The indexer is a tracker's or a Soulseek peer's chosen name, not the release's text.
         release = _release(title="Good Omens [M4B]", indexer="Pratchett Archive")
 
+        assert _strict(release, GOOD_OMENS) is False
+
+    def test_the_primary_author_named_only_in_the_indexer_name_still_counts(self):
+        release = _release(title="Good Omens [M4B]", indexer="Gaiman Archive")
+
         assert _strict(release, GOOD_OMENS) is True
+
+    def test_a_soulseek_peer_named_after_a_co_author_is_no_evidence(self):
+        book = _book(title="The Talisman", authors=["Peter Straub", "Stephen King"])
+
+        assert _strict(_release(title="The Talisman [M4B]", indexer="king_42"), book) is False
+        named = _release(title="The Talisman - Stephen King [M4B]", indexer="king_42")
+        assert _strict(named, book) is True
+        credited = _release(
+            title="The Talisman [M4B]", indexer="king_42", extra={"author": "Stephen King"}
+        )
+        assert _strict(credited, book) is True
+
+    def test_a_co_author_s_generational_suffix_is_not_their_surname(self):
+        book = _book(title="Daredevil Visionaries", authors=["Frank Miller", "John Romita Jr."])
+
+        other = _release(title="Daredevil Visionaries - Harry Connick Jr. [M4B]")
+        assert _strict(other, book) is False
+        assert _strict(_release(title="Daredevil Visionaries - John Romita [M4B]"), book) is True
+
+    def test_a_co_author_named_by_one_word_and_a_letter_is_skipped(self):
+        # "Malcolm X" has no surname to match: "malcolm" is a first name.
+        book = _book(title="By Any Means Necessary", authors=["Alex Haley", "Malcolm X"])
+
+        gladwell = _release(title="By Any Means Necessary - Malcolm Gladwell [M4B]")
+        assert _strict(gladwell, book) is False
+
+    @pytest.mark.parametrize(
+        ("co_author", "title"),
+        [
+            ("Jane Audiobook", "Good Omens [Audiobook] [M4B]"),
+            ("Tom Edition", "Good Omens (Special Edition) [M4B]"),
+            ("Ann English", "Good Omens (English) [M4B]"),
+            ("Sam Press", "Good Omens - Free Press [M4B]"),
+        ],
+    )
+    def test_a_co_author_named_like_a_release_tag_does_not_match_the_tag(self, co_author, title):
+        book = _omens("Neil Gaiman", co_author)
+
+        assert _strict(_release(title=title), book) is False
+
+    def test_only_the_first_four_authors_are_considered(self):
+        book = _omens("Neil Gaiman", "Terry Pratchett", "Jane Doe", "Ann Harlow", "Bob Quill")
+
+        assert _strict(_release(title="Good Omens - Ann Harlow [M4B]"), book) is True
+        assert _strict(_release(title="Good Omens - Bob Quill [M4B]"), book) is False
+
+    def test_a_co_author_whose_surname_is_a_series_word_is_no_evidence(self):
+        book = _omens("Neil Gaiman", "Ann Discworld", series_name="Discworld")
+
+        assert _strict(_release(title="Good Omens - Discworld [M4B]"), book) is False
+
+    def test_a_two_letter_co_author_surname_is_skipped(self):
+        # Trade-off: a two-letter surname is too common a token to accept from a co-author.
+        book = _omens("Neil Gaiman", "Yiyun Li")
+
+        assert _strict(_release(title="Good Omens - Yiyun Li [M4B]"), book) is False
+
+    def test_a_two_letter_primary_surname_matches_as_before(self):
+        book = _omens("Yiyun Li")
+
+        assert _strict(_release(title="Good Omens - Yiyun Li [M4B]"), book) is True
+        assert _strict(_release(title="Good Omens - Jet Li [M4B]"), book) is True
 
     def test_a_co_author_counts_when_the_book_has_a_search_author(self):
         book = _omens("Neil Gaiman", "Terry Pratchett", search_author="Neil Gaiman")

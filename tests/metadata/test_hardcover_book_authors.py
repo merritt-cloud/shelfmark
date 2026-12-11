@@ -65,3 +65,30 @@ def test_a_book_crediting_only_other_roles_keeps_them_as_before(monkeypatch):
     fields = {"contributions": [], "cached_contributors": [_contributor("Ellen Datlow", "Editor")]}
 
     assert _authors(monkeypatch, fields) == ["Ellen Datlow"]
+
+
+def test_a_foreword_or_introduction_writer_is_not_an_author(monkeypatch):
+    fields = {
+        "contributions": [],
+        "cached_contributors": [
+            _contributor("Terry Pratchett", "Author"),
+            _contributor("Neil Gaiman", "Foreword Author"),
+            _contributor("Jane Doe", "Introduction author"),
+            _contributor("John Roe", "Afterword Author"),
+        ],
+    }
+
+    assert _authors(monkeypatch, fields) == ["Terry Pratchett"]
+
+
+def test_authors_kept_but_nameless_fall_back_to_every_contributor(monkeypatch):
+    # The filter must never empty the author list: that would switch the author check off.
+    fields = {
+        "contributions": [],
+        "cached_contributors": [
+            {"author": {"name": ""}, "contribution": "Author"},
+            _contributor("Stephen Briggs", "Narrator"),
+        ],
+    }
+
+    assert _authors(monkeypatch, fields) == ["Stephen Briggs"]
