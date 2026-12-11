@@ -121,6 +121,15 @@ Shelfmark supports three organization modes for the destination:
 
 Configure templates in Settings -> Downloads. Template syntax details are documented separately.
 
+### Write the Requested Book's Ids into EPUB Files
+
+Turn on **Write the requested book's ids into EPUB files** (`EMBED_REQUEST_IDENTIFIERS`, folder output only) so that a library importing the file knows exactly which book it is, instead of guessing from the title. Shelfmark adds the request's Hardcover id to the EPUB's metadata, which Calibre and Calibre-Web-Automated read as the identifier `hardcover-id`, and the request's ISBN when the EPUB has none.
+
+- Only EPUB files downloaded for a request of a Hardcover book are touched. Other formats, and downloads without such a request, are delivered as before.
+- It runs before the file reaches the destination, so an ingest folder's watcher only ever sees the finished file.
+- The original file from a torrent, a hardlink source or a usenet client is never altered: Shelfmark writes a modified copy, delivers that copy (copied, not hardlinked) and removes it afterwards. For a multi-file download filed with Rename and Organize, or a multi-book pack, such a file is delivered unchanged, because a copy would change how the download is named.
+- An EPUB that cannot be read safely is delivered unchanged, with a warning in the log. The download never fails because of this step.
+
 ## Common Mistakes
 
 - "Download failed - file not found": Path mismatch between Shelfmark and the download client. Ensure container paths match or use Remote Path Mappings.
