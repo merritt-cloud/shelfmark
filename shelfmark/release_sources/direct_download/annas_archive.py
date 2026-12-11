@@ -886,22 +886,41 @@ def _enrich_search_results_with_downloads(books: list[BrowseRecord]) -> None:
             book.info["Downloads"] = [str(counts[book.id])]
 
 
-def get_book_info(book_id: str, *, fetch_download_count: bool = True) -> BrowseRecord:
+def get_book_info(
+    book_id: str,
+    *,
+    fetch_download_count: bool = True,
+    cancel_flag: Event | None = None,
+    status_callback: Callable[[str, str | None], None] | None = None,
+) -> BrowseRecord:
     """Get detailed information for a specific book.
 
     Args:
         book_id: Book identifier (MD5 hash)
         fetch_download_count: Whether to fetch download count from summary API.
             Only needed for display in DetailsModal, not for downloads.
+        cancel_flag: Optional cancellation flag, checked between requests and handed to
+            the HTTP helper so a cancelled download stops waiting on this fetch.
+        status_callback: Optional callback for status updates during the fetch.
 
     Returns:
         BrowseRecord: Detailed book information including download URLs
 
     """
+    if cancel_flag and cancel_flag.is_set():
+        msg = "The request was cancelled."
+        raise SearchUnavailableError(msg)
+
     url = f"{network.get_aa_base_url()}/md5/{book_id}"
     selector = network.AAMirrorSelector()
     # Same challenge as search: the detail page is gated on every mirror, so bypass it.
-    html = downloader.html_get_page(url, selector=selector, allow_bypasser_fallback=True)
+    html = downloader.html_get_page(
+        url,
+        selector=selector,
+        cancel_flag=cancel_flag,
+        status_callback=status_callback,
+        allow_bypasser_fallback=True,
+    )
 
     if not html:
         detail = getattr(selector, "last_failure", None) or (
@@ -911,7 +930,13 @@ def get_book_info(book_id: str, *, fetch_download_count: bool = True) -> BrowseR
 
     soup = BeautifulSoup(html_response_text(html), "html.parser")
 
-    return _parse_book_info_page(soup, book_id, fetch_download_count=fetch_download_count)
+    return _parse_book_info_page(
+        soup,
+        book_id,
+        fetch_download_count=fetch_download_count,
+        cancel_flag=cancel_flag,
+        status_callback=status_callback,
+    )
 
 
 def _extract_aa_search_result(row: Tag) -> ParsedSearchResult | None:
@@ -1003,6 +1028,8 @@ def _parse_book_info_page(
     book_id: str,
     *,
     fetch_download_count: bool = True,
+    cancel_flag: Event | None = None,
+    status_callback: Callable[[str, str | None], None] | None = None,
 ) -> BrowseRecord:
     """Parse the book info page HTML into a browse record."""
     data = soup.select_one("body > main > div:nth-of-type(1)")
@@ -1140,14 +1167,20 @@ def _parse_book_info_page(
         raise TypeError(msg)
     info = _extract_book_metadata(metadata_node)
 
-    if fetch_download_count:
+    # The summary is a second request after the detail page; a cancel that landed while the
+    # detail page was loading must not start another one.
+    if fetch_download_count and not (cancel_flag and cancel_flag.is_set()):
         try:
             summary_url = f"{network.get_aa_base_url()}/dyn/md5/summary/{book_id}"
             # Unlike search and the detail page above, this one stays off the bypasser: a
             # download count is decoration on the details modal, not worth holding the
             # modal open for a browser solve. If it is gated, drop it and move on.
             summary_response = downloader.html_get_page(
-                summary_url, selector=network.AAMirrorSelector(), allow_bypasser_fallback=False
+                summary_url,
+                selector=network.AAMirrorSelector(),
+                cancel_flag=cancel_flag,
+                status_callback=status_callback,
+                allow_bypasser_fallback=False,
             )
             if summary_response:
                 summary_data = json.loads(html_response_text(summary_response))
@@ -1295,18 +1328,33 @@ def _group_urls_by_source(urls: list[str], urls_by_source: dict[str, list[str]])
             urls_by_source.setdefault(source_type, []).append(url)
 
 
-def _fetch_aa_page_urls(book_info: BrowseRecord, urls_by_source: dict[str, list[str]]) -> None:
+def _fetch_aa_page_urls(
+    book_info: BrowseRecord,
+    urls_by_source: dict[str, list[str]],
+    *,
+    cancel_flag: Event | None = None,
+    status_callback: Callable[[str, str | None], None] | None = None,
+) -> None:
     """Fetch and parse AA page, populating urls_by_source dict.
 
     Groups existing book_info.download_urls by source type. If book_info
-    has no URLs, fetches the AA page fresh.
+    has no URLs, fetches the AA page fresh. When cancelled, leaves urls_by_source
+    empty; download_book sees the flag on its next check and returns None.
     """
     if book_info.download_urls:
         _group_urls_by_source(book_info.download_urls, urls_by_source)
         return
 
+    if cancel_flag and cancel_flag.is_set():
+        return
+
     try:
-        fresh_book_info = get_book_info(book_info.id, fetch_download_count=False)
+        fresh_book_info = get_book_info(
+            book_info.id,
+            fetch_download_count=False,
+            cancel_flag=cancel_flag,
+            status_callback=status_callback,
+        )
         _group_urls_by_source(fresh_book_info.download_urls, urls_by_source)
     except (SearchUnavailableError, RuntimeError, TypeError, AttributeError) as e:
         logger.warning("Failed to fetch AA page: %s", e)
@@ -1349,7 +1397,12 @@ def _get_urls_for_source(
         if not urls_by_source:
             if status_callback:
                 status_callback("resolving", "Fetching download sources")
-            _fetch_aa_page_urls(book_info, urls_by_source)
+            _fetch_aa_page_urls(
+                book_info,
+                urls_by_source,
+                cancel_flag=cancel_flag,
+                status_callback=status_callback,
+            )
 
         return urls_by_source.get(source_id, [])
 
