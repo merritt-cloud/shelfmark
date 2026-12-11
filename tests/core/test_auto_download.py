@@ -2536,6 +2536,135 @@ class TestVolumeMarkers:
     ):
         assert _matches(_book(title=wanted, authors=[author]), release_title) is expected
 
+    def test_a_v_and_a_number_after_a_title_without_a_marker_is_read_as_a_volume(self):
+        # "v2" reads as volume 2 even when the book has no marker; turning away the odd
+        # release that means something else is the safer error.
+        assert not _matches(_book(title="Catch-22", authors=["Joseph Heller"]), "Catch-22 v2")
+
+
+_SLIME = "That Time I Got Reincarnated as a Slime"
+
+
+class TestVolumePacks:
+    """A pack of volumes, or two volumes in one, is not the one volume asked for: the file
+    would be labelled with the requested book's id."""
+
+    @pytest.mark.parametrize(
+        ("wanted", "release_title"),
+        [
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v01-06"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v01-06 (2020-2022) (Digital)"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v01-v06"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v1-6 (Digital)"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Volume 1 - 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v05 + v06"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Volume 5 & Volume 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v05 (6)"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v06 - v07"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Vol. 1-6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 5 & Vol. 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6 - Vol. 7"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6-7"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6 - 7"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6, 7"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6 & 7"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 6 to 8"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier Vol. 1 thru 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier 5 & Vol. 6"),
+            ("Witch Hat Atelier v06", "Witch Hat Atelier Vol. 1-6"),
+            ("Blue Period, Vol. 6", "Blue Period v01-06"),
+        ],
+    )
+    def test_a_pack_or_another_volume_is_rejected(self, wanted, release_title):
+        author = "Tsubasa Yamaguchi" if wanted.startswith("Blue") else "Kamome Shirahama"
+        assert not _volume_matches(_volume(wanted, author=author), release_title, author=author)
+
+    def test_a_row_of_a_listing_that_names_a_pack_is_rejected(self):
+        release = _release(
+            source="direct_download",
+            source_id="x",
+            title="Witch Hat Atelier v06",
+            format="cbz",
+            language="en",
+            extra={"author": "Kamome Shirahama", "title_raw": "Witch Hat Atelier v01-06"},
+        )
+
+        assert not auto_download.strict_match(
+            release,
+            _volume("Witch Hat Atelier, Vol. 6"),
+            content_type="ebook",
+            ebook_formats={"cbz", "cbr"},
+            languages=["en"],
+        )
+
+    @pytest.mark.parametrize(
+        "release_title",
+        [f"{_SLIME} v01-06", f"{_SLIME} Vol. 5 & Vol. 6", f"{_SLIME} v06-07", f"{_SLIME} 5-6"],
+    )
+    def test_a_pack_of_a_long_titled_series_is_rejected(self, release_title):
+        book = _volume(f"{_SLIME}, Vol. 6", author="Fuse")
+
+        assert not _volume_matches(book, release_title, author="Fuse; Taiki Kawakami")
+
+    @pytest.mark.parametrize(
+        "release_title",
+        [
+            "Witch Hat Atelier, Volume 6",
+            "Witch Hat Atelier v06",
+            "Witch Hat Atelier v6",
+            "Witch Hat Atelier vol6",
+            "Witch Hat Atelier Vol.6",
+            "Witch Hat Atelier Volume 06",
+            "Witch Hat Atelier V06 (2022) (Digital)",
+            "Witch Hat Atelier v06 (of 12)",
+            "Witch Hat Atelier (Volume 6)",
+            "Witch Hat Atelier v06 (2020-2022) (Digital)",
+            "Witch Hat Atelier v06 c031-c036 (Digital)",
+            "Witch Hat Atelier v06 - Kamome Shirahama (2022) (Digital) (1r0n)",
+        ],
+    )
+    def test_the_one_volume_still_matches(self, release_title):
+        assert _volume_matches(_volume("Witch Hat Atelier, Vol. 6"), release_title)
+
+    @pytest.mark.parametrize(
+        "release_title",
+        [f"{_SLIME} v06", f"{_SLIME} v6", f"{_SLIME}, Vol. 6", f"{_SLIME} Volume 06 (Digital)"],
+    )
+    def test_the_one_volume_of_a_long_titled_series_still_matches(self, release_title):
+        book = _volume(f"{_SLIME}, Vol. 6", author="Fuse")
+
+        assert _volume_matches(book, release_title, author="Fuse; Taiki Kawakami")
+
+    def test_a_bare_number_without_a_marker_is_pinned(self):
+        # Without its marker the volume number does not carry enough of a short title.
+        book = _volume("Witch Hat Atelier, Vol. 6")
+
+        assert not _volume_matches(book, "Witch Hat Atelier 06 (2020)")
+
+    @pytest.mark.parametrize(
+        ("wanted", "author", "release_title", "expected"),
+        [
+            ("7 Seeds, Vol. 6", "Yumi Tamura", "7 Seeds v06", True),
+            ("7 Seeds, Vol. 6", "Yumi Tamura", "7 Seeds, Volume 6 (Digital)", True),
+            ("7 Seeds, Vol. 6", "Yumi Tamura", "7 Seeds v05", False),
+            ("7 Seeds, Vol. 6", "Yumi Tamura", "7 Seeds v01-06", False),
+            ("20th Century Boys, Vol. 6", "Naoki Urasawa", "20th Century Boys v06", True),
+            ("20th Century Boys, Vol. 6", "Naoki Urasawa", "20th Century Boys, Volume 6", True),
+            ("20th Century Boys, Vol. 6", "Naoki Urasawa", "20th Century Boys v07", False),
+            ("20th Century Boys, Vol. 6", "Naoki Urasawa", "20th Century Boys v05-06", False),
+            ("86—EIGHTY-SIX, Vol. 6", "Asato Asato", "86—EIGHTY-SIX, Vol. 6", True),
+            ("86—EIGHTY-SIX, Vol. 6", "Asato Asato", "86 - Eighty-Six v06", True),
+            ("86—EIGHTY-SIX, Vol. 6", "Asato Asato", "86—EIGHTY-SIX, Vol. 5", False),
+            ("86—EIGHTY-SIX, Vol. 6", "Asato Asato", "86 - Eighty-Six v01-06", False),
+        ],
+    )
+    def test_a_title_with_a_number_of_its_own_still_tells_volumes_apart(
+        self, wanted, author, release_title, expected
+    ):
+        book = _volume(wanted, author=author)
+
+        assert _volume_matches(book, release_title, author=author) is expected
+
 
 class TestAuthorLookup:
     """An AudiobookBay listing title without " - Author" names nobody; the detail page
