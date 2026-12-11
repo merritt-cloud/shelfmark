@@ -1,0 +1,25 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: "17 14 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open a PR when upstream has moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.repository }}
+        run: |
+          new="$(gh api "repos/$FORK/compare/main...calibrain:main" --jq .ahead_by)"
+          [ "$new" -gt 0 ] || { echo "Up to date with upstream."; exit 0; }
+          open="$(gh pr list --repo "$FORK" --state open --base main --json headRepositoryOwner \
+            --jq '[.[] | select(.headRepositoryOwner.login == "calibrain")] | length')"
+          [ "$open" -eq 0 ] || { echo "A sync PR is already open."; exit 0; }
+          gh pr create --repo "$FORK" --base main --head calibrain:main \
+            --title "Sync upstream: $new new commits" \
+            --body "Upstream has moved. Merge with a merge commit, not squash."
