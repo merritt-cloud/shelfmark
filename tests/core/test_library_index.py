@@ -457,6 +457,17 @@ def test_the_full_title_matches_when_the_search_title_is_only_the_series() -> No
     assert library_index.match_entries(book, shelf) == "owned"
 
 
+def test_the_library_check_still_compares_the_volume_word_as_written() -> None:
+    # Only auto-download reads "Vol." and "Volume" as one word; the ownership check keeps
+    # its own rules, unchanged.
+    book = _book(title="Witch Hat Atelier, Vol. 6", authors=["Kamome Shirahama"])
+    same_word = [_shelf_entry({"witch", "hat", "atelier", "vol", "6"}, {"kamome", "shirahama"})]
+    other_word = [_shelf_entry({"witch", "hat", "atelier", "volume", "6"}, {"kamome", "shirahama"})]
+
+    assert library_index.match_entries(book, same_word) == "owned"
+    assert library_index.match_entries(book, other_word) is None
+
+
 def test_the_full_title_does_not_match_another_book_in_the_series() -> None:
     shelf = [_shelf_entry({"mistborn", "the", "well", "of", "ascension"}, {"brandon", "sanderson"})]
     book = _book(

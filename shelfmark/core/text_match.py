@@ -147,11 +147,44 @@ def significant_tokens(text: str | None) -> list[str]:
 
     Numbers always count, however short: "Part 2" is not "Part 1".
     """
-    return [
-        tok
-        for tok in numeral_tokens(text)
-        if tok not in STOPWORDS and (len(tok) >= 2 or tok.isdigit())
-    ]
+    return _significant(numeral_tokens(text))
+
+
+def _significant(toks: list[str]) -> list[str]:
+    return [tok for tok in toks if tok not in STOPWORDS and (len(tok) >= 2 or tok.isdigit())]
+
+
+# A volume marker as titles write it: "Vol. 6", "Volume 6", and glued to its number,
+# "vol6" or, in comic release names, "v06". The words count only before a number:
+# "Vol de nuit" and "Turn Up the Volume" use them as words.
+_VOLUME_WORDS = frozenset({"vol", "volume"})
+_GLUED_VOLUME = re.compile(r"(?:v|vol|volume)(\d+)")
+
+
+def volume_tokens(text: str | None) -> list[str]:
+    """``numeral_tokens`` with every volume marker written "vol", its number apart.
+
+    "Vol. 6", "Volume 6", "vol.6" and "v06" all give "vol", "6": a provider and a
+    release name rarely spell the marker alike, and the number stays a token of its
+    own so another volume still differs. A glued form is only a whole token, so
+    "v2ray" and "Voltron" are left alone. For matching release names; the library
+    check keeps comparing the words as written.
+    """
+    toks = numeral_tokens(text)
+    out: list[str] = []
+    for i, tok in enumerate(toks):
+        if glued := _GLUED_VOLUME.fullmatch(tok):
+            out += ["vol", canonical_numeral(glued.group(1))]
+        elif tok in _VOLUME_WORDS and i + 1 < len(toks) and toks[i + 1].isdigit():
+            out.append("vol")
+        else:
+            out.append(tok)
+    return out
+
+
+def significant_volume_tokens(text: str | None) -> list[str]:
+    """``significant_tokens`` with volume markers read as ``volume_tokens`` reads them."""
+    return _significant(volume_tokens(text))
 
 
 def author_surname(author: str | None) -> str | None:
