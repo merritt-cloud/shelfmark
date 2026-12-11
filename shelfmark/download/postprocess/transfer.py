@@ -47,6 +47,9 @@ if TYPE_CHECKING:
 
     from shelfmark.core.models import DownloadTask
 
+    # (desired destination, attempt number) -> the destination to try, or None.
+    type DestinationRenamer = Callable[[Path, int], Path | None]
+
 logger = setup_logger("shelfmark.download.postprocess.pipeline")
 _TRANSFER_PROCESS_ERRORS = (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError)
 
@@ -158,7 +161,18 @@ def _transfer_single_file(
     is_torrent: bool,
     preserve_source: bool = False,
     max_attempts: int = 100,
+    rename_destination: DestinationRenamer | None = None,
 ) -> tuple[Path, str]:
+    if rename_destination is not None:
+        return _transfer_renamed(
+            source_path,
+            dest_path,
+            rename_destination,
+            use_hardlink=use_hardlink,
+            is_torrent=is_torrent,
+            preserve_source=preserve_source,
+            max_attempts=max_attempts,
+        )
     if use_hardlink:
         final_path = atomic_hardlink(source_path, dest_path, max_attempts=max_attempts)
         try:
@@ -172,6 +186,51 @@ def _transfer_single_file(
         return atomic_copy(source_path, dest_path, max_attempts=max_attempts), "copy"
 
     return atomic_move(source_path, dest_path, max_attempts=max_attempts), "move"
+
+
+def _transfer_renamed(
+    source_path: Path,
+    dest_path: Path,
+    rename_destination: DestinationRenamer,
+    *,
+    use_hardlink: bool,
+    is_torrent: bool,
+    preserve_source: bool,
+    max_attempts: int,
+) -> tuple[Path, str]:
+    """Transfer to the names ``rename_destination`` gives each attempt.
+
+    The atomic helpers resolve a collision by appending ``_N`` to the whole stem; here
+    each attempt is made once under a name the renamer chose for that attempt number,
+    so the renamer decides where the counter goes. A renamer returning None hands the
+    file to the normal transfer under ``dest_path``.
+    """
+    for attempt in range(max_attempts):
+        candidate = rename_destination(dest_path, attempt)
+        if candidate is None:
+            return _transfer_single_file(
+                source_path,
+                dest_path,
+                use_hardlink=use_hardlink,
+                is_torrent=is_torrent,
+                preserve_source=preserve_source,
+                max_attempts=max_attempts,
+            )
+        try:
+            return _transfer_single_file(
+                source_path,
+                candidate,
+                use_hardlink=use_hardlink,
+                is_torrent=is_torrent,
+                preserve_source=preserve_source,
+                max_attempts=1,
+            )
+        except RuntimeError:
+            # One attempt raises RuntimeError when the name is taken; anything else is real.
+            if not run_blocking_io(candidate.exists):
+                raise
+    msg = f"Could not find a free name after {max_attempts} attempts: {dest_path}"
+    raise RuntimeError(msg)
 
 
 def _group_folder_name(source_root: Path | None) -> str:
@@ -202,8 +261,13 @@ def transfer_book_files(
     preserve_source: bool = False,
     organization_mode: str | None = None,
     source_root: Path | None = None,
+    rename_destination: DestinationRenamer | None = None,
 ) -> tuple[list[Path], str | None, dict[str, int]]:
-    """Transfer discovered book files into their final destination layout."""
+    """Transfer discovered book files into their final destination layout.
+
+    ``rename_destination`` (not used for packs) may rename each file's final destination
+    and its collision retries; see _transfer_renamed.
+    """
     book_files = drop_ignored_files(book_files, task.ignored_files)
     if not book_files:
         return [], "No book files found", {"hardlink": 0, "copy": 0, "move": 0}
@@ -253,6 +317,7 @@ def transfer_book_files(
                 is_torrent=is_torrent,
                 preserve_source=preserve_source,
                 max_attempts=max_attempts,
+                rename_destination=rename_destination,
             )
             final_paths.append(final_path)
             op_counts[op] = op_counts.get(op, 0) + 1
@@ -281,6 +346,7 @@ def transfer_book_files(
                     is_torrent=is_torrent,
                     preserve_source=preserve_source,
                     max_attempts=max_attempts,
+                    rename_destination=rename_destination,
                 )
                 final_paths.append(final_path)
                 op_counts[op] = op_counts.get(op, 0) + 1
@@ -323,6 +389,7 @@ def transfer_book_files(
             is_torrent=is_torrent,
             preserve_source=preserve_source,
             max_attempts=max_attempts,
+            rename_destination=rename_destination,
         )
         final_paths.append(final_path)
         op_counts[op] = op_counts.get(op, 0) + 1

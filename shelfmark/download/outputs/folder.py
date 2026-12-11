@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import shelfmark.core.config as core_config
@@ -96,6 +96,11 @@ def process_folder_output(
     preserve_source_on_failure: bool = False,
 ) -> str | None:
     """Post-process download to the configured folder destination."""
+    from shelfmark.download.postprocess.embed_identifiers import (
+        embed_identifiers_for_request,
+        lookup_request_identifiers,
+    )
+    from shelfmark.download.postprocess.filename_tag import file_name_tag
     from shelfmark.download.postprocess.packs import drop_ignored_files
     from shelfmark.download.postprocess.pipeline import (
         CustomScriptContext,
@@ -135,145 +140,177 @@ def process_folder_output(
     if not prepared:
         return None
 
-    steps: list[Any] = []
-    if prepared.output_plan.stage_action != STAGE_NONE:
-        step_name = f"stage_{prepared.output_plan.stage_action}"
-        record_step(
-            steps,
-            step_name,
-            source=str(temp_file),
-            dest=str(prepared.output_plan.staging_dir),
-        )
-
-    # Custom script is run post-transfer (see below).
-
-    # If we staged into TMP_DIR, transfer from the staged path and disable hardlinking.
-    use_hardlink = plan.use_hardlink and prepared.output_plan.stage_action == STAGE_NONE
-    source_path = (
-        plan.hardlink_source if use_hardlink and plan.hardlink_source else prepared.working_path
-    )
-    is_torrent = is_torrent_source(source_path, task)
-
-    usenet_action = core_config.config.get("PROWLARR_USENET_ACTION", "move")
-    is_usenet = task.source == "prowlarr" and not task.original_download_path
-
-    # For external usenet downloads, always copy from the client path.
-    # "Move" is implemented as a client-side cleanup after import.
-    preserve_source = is_usenet or preserve_source_on_failure
-
-    copy_for_label = (
-        is_torrent or preserve_source or prepared.output_plan.stage_action != STAGE_NONE
-    )
-
-    if cancel_flag.is_set():
-        logger.info("Task %s: cancelled before final transfer", task.task_id)
-        cleanup_output_staging(
-            prepared.output_plan,
-            prepared.working_path,
-            task,
-            prepared.cleanup_paths,
-        )
-        return None
-
-    if use_hardlink:
-        op_label = "Hardlinking"
-    elif is_usenet and usenet_action == "move" and prepared.output_plan.stage_action == STAGE_NONE:
-        # Presented as a move, but implemented as copy + client cleanup.
-        op_label = "Moving"
-    elif copy_for_label:
-        op_label = "Copying"
-    else:
-        op_label = "Moving"
-
-    status_callback("resolving", f"{op_label} file")
-    record_step(
-        steps,
-        "transfer",
-        op=op_label.lower(),
-        source=str(source_path),
-        dest=str(plan.destination),
-        hardlink=use_hardlink,
-        torrent=copy_for_label,
-    )
-    if prepared.output_plan.stage_action != STAGE_NONE:
-        record_step(steps, "cleanup_staging", path=str(prepared.working_path))
-    log_plan_steps(task.task_id, steps)
-
-    final_paths, error, op_counts = transfer_book_files(
+    # Before the transfer: the library's watcher imports a file as soon as it appears.
+    request_ids = lookup_request_identifiers(task)
+    embedded = embed_identifiers_for_request(
         prepared.files,
-        destination=plan.destination,
-        task=task,
-        use_hardlink=use_hardlink,
-        is_torrent=is_torrent,
-        preserve_source=preserve_source,
+        task,
+        request_ids,
         organization_mode=plan.organization_mode,
-        source_root=source_path,
+        # What prepare created for this task; the working path may be the client's own.
+        staging_dirs=[p for p in prepared.cleanup_paths if p != prepared.working_path],
     )
+    if embedded.substituted:
+        prepared = replace(prepared, files=embedded.files)
+    # Every way out from here removes the copies the step made (none when it made none).
+    try:
+        steps: list[Any] = []
+        if prepared.output_plan.stage_action != STAGE_NONE:
+            step_name = f"stage_{prepared.output_plan.stage_action}"
+            record_step(
+                steps,
+                step_name,
+                source=str(temp_file),
+                dest=str(prepared.output_plan.staging_dir),
+            )
 
-    if error:
-        logger.warning("Task %s: transfer failed: %s", task.task_id, error)
-        status_callback("error", error)
-        return None
+        # Custom script is run post-transfer (see below).
 
-    logger.info(
-        "Task %s: transferred %d file(s) to %s (ops: %s)",
-        task.task_id,
-        len(final_paths),
-        plan.destination,
-        _format_op_counts(op_counts),
-    )
-    if use_hardlink and op_counts.get("copy", 0):
-        logger.warning(
-            "Task %s: hardlink requested but %d of %d file(s) copied (fallback)",
-            task.task_id,
-            op_counts.get("copy", 0),
-            len(final_paths),
+        # If we staged into TMP_DIR, transfer from the staged path and disable hardlinking.
+        # The same goes for a client file replaced by a copy carrying the request's ids:
+        # linking that copy would not preserve anything.
+        use_hardlink = (
+            plan.use_hardlink
+            and prepared.output_plan.stage_action == STAGE_NONE
+            and not embedded.substituted
+        )
+        source_path = (
+            plan.hardlink_source if use_hardlink and plan.hardlink_source else prepared.working_path
+        )
+        is_torrent = is_torrent_source(source_path, task)
+
+        usenet_action = core_config.config.get("PROWLARR_USENET_ACTION", "move")
+        is_usenet = task.source == "prowlarr" and not task.original_download_path
+
+        # For external usenet downloads, always copy from the client path.
+        # "Move" is implemented as a client-side cleanup after import.
+        preserve_source = is_usenet or preserve_source_on_failure
+
+        copy_for_label = (
+            is_torrent or preserve_source or prepared.output_plan.stage_action != STAGE_NONE
         )
 
-    script_context = CustomScriptContext(
-        task=task,
-        phase="post_transfer",
-        output_mode=plan.output_mode,
-        organization_mode=plan.organization_mode,
-        destination=plan.destination,
-        final_paths=final_paths,
-        transfer=CustomScriptTransferSummary(
-            op_counts=op_counts,
-            use_hardlink=use_hardlink,
-            is_torrent=is_torrent,
-            preserve_source=preserve_source,
-        ),
-    )
-
-    if not maybe_run_custom_script(script_context, status_callback=status_callback, steps=steps):
-        if not preserve_source_on_failure:
+        if cancel_flag.is_set():
+            logger.info("Task %s: cancelled before final transfer", task.task_id)
             cleanup_output_staging(
                 prepared.output_plan,
                 prepared.working_path,
                 task,
                 prepared.cleanup_paths,
             )
-        return None
+            return None
 
-    cleanup_output_staging(
-        prepared.output_plan,
-        prepared.working_path,
-        task,
-        prepared.cleanup_paths,
-    )
+        if use_hardlink:
+            op_label = "Hardlinking"
+        elif (
+            is_usenet
+            and usenet_action == "move"
+            and prepared.output_plan.stage_action == STAGE_NONE
+        ):
+            # Presented as a move, but implemented as copy + client cleanup.
+            op_label = "Moving"
+        elif copy_for_label:
+            op_label = "Copying"
+        else:
+            op_label = "Moving"
 
-    pack_groups = resolve_book_groups(
-        task,
-        drop_ignored_files(prepared.files, task.ignored_files),
-        organization_mode=plan.organization_mode,
-    )
-    if pack_groups is not None:
-        message = f"Complete ({len(pack_groups)} {'book' if len(pack_groups) == 1 else 'books'}, {len(final_paths)} files)"
-    elif len(final_paths) == 1:
-        message = "Complete"
-    else:
-        message = f"Complete ({len(final_paths)} files)"
-    status_callback("complete", message)
+        status_callback("resolving", f"{op_label} file")
+        record_step(
+            steps,
+            "transfer",
+            op=op_label.lower(),
+            source=str(source_path),
+            dest=str(plan.destination),
+            hardlink=use_hardlink,
+            torrent=copy_for_label,
+        )
+        if prepared.output_plan.stage_action != STAGE_NONE:
+            record_step(steps, "cleanup_staging", path=str(prepared.working_path))
+        log_plan_steps(task.task_id, steps)
 
-    task.download_paths = [str(path) for path in final_paths]
-    return str(final_paths[0])
+        name_tag = file_name_tag(task, request_ids)
+        final_paths, error, op_counts = transfer_book_files(
+            prepared.files,
+            destination=plan.destination,
+            task=task,
+            use_hardlink=use_hardlink,
+            is_torrent=is_torrent,
+            preserve_source=preserve_source,
+            organization_mode=plan.organization_mode,
+            source_root=source_path,
+            rename_destination=name_tag,
+        )
+
+        if error:
+            logger.warning("Task %s: transfer failed: %s", task.task_id, error)
+            status_callback("error", error)
+            return None
+
+        logger.info(
+            "Task %s: transferred %d file(s) to %s (ops: %s)",
+            task.task_id,
+            len(final_paths),
+            plan.destination,
+            _format_op_counts(op_counts),
+        )
+        if name_tag:
+            name_tag.log_delivered(final_paths)
+        if use_hardlink and op_counts.get("copy", 0):
+            logger.warning(
+                "Task %s: hardlink requested but %d of %d file(s) copied (fallback)",
+                task.task_id,
+                op_counts.get("copy", 0),
+                len(final_paths),
+            )
+
+        script_context = CustomScriptContext(
+            task=task,
+            phase="post_transfer",
+            output_mode=plan.output_mode,
+            organization_mode=plan.organization_mode,
+            destination=plan.destination,
+            final_paths=final_paths,
+            transfer=CustomScriptTransferSummary(
+                op_counts=op_counts,
+                use_hardlink=use_hardlink,
+                is_torrent=is_torrent,
+                preserve_source=preserve_source,
+            ),
+        )
+
+        if not maybe_run_custom_script(
+            script_context, status_callback=status_callback, steps=steps
+        ):
+            if not preserve_source_on_failure:
+                cleanup_output_staging(
+                    prepared.output_plan,
+                    prepared.working_path,
+                    task,
+                    prepared.cleanup_paths,
+                )
+            return None
+
+        cleanup_output_staging(
+            prepared.output_plan,
+            prepared.working_path,
+            task,
+            prepared.cleanup_paths,
+        )
+
+        pack_groups = resolve_book_groups(
+            task,
+            drop_ignored_files(prepared.files, task.ignored_files),
+            organization_mode=plan.organization_mode,
+        )
+        if pack_groups is not None:
+            message = f"Complete ({len(pack_groups)} {'book' if len(pack_groups) == 1 else 'books'}, {len(final_paths)} files)"
+        elif len(final_paths) == 1:
+            message = "Complete"
+        else:
+            message = f"Complete ({len(final_paths)} files)"
+        status_callback("complete", message)
+
+        task.download_paths = [str(path) for path in final_paths]
+        return str(final_paths[0])
+    finally:
+        embedded.remove_created_paths()
