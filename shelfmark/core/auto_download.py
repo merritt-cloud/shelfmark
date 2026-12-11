@@ -62,11 +62,15 @@ from shelfmark.core.text_match import (
     is_bundle_title,
     normalize_numerals,
     significant_tokens,
+    significant_tokens_match,
+    significant_volume_tokens,
     strip_alternate_title,
-    title_tokens_match,
 )
+
+# Release names are read with "Vol. 6", "Volume 6" and "v06" as one marker and a number,
+# so every title comparison here, and every guard after it, sees the same words.
 from shelfmark.core.text_match import (
-    numeral_tokens as _tokens,
+    volume_tokens as _tokens,
 )
 from shelfmark.core.utils import AUDIOBOOK_FORMATS
 from shelfmark.download.postprocess.policy import (
@@ -203,12 +207,15 @@ def _author_surname_tokens(book: BookMetadata) -> list[str]:
     return ([primary] if primary else []) + _coauthor_surnames(book)
 
 
-def _title_match(book: BookMetadata, release_title: str) -> bool:
-    return title_tokens_match(
-        book.search_title or book.title,
-        set(_tokens(release_title)),
-        TITLE_MATCH_THRESHOLD,
+def _holds_title(title: str | None, text: str | None) -> bool:
+    """True when enough of the title's significant words appear in ``text``."""
+    return significant_tokens_match(
+        significant_volume_tokens(title), set(_tokens(text)), TITLE_MATCH_THRESHOLD
     )
+
+
+def _title_match(book: BookMetadata, release_title: str) -> bool:
+    return _holds_title(book.search_title or book.title, release_title)
 
 
 def _author_match(book: BookMetadata, release: Release) -> bool:
@@ -384,8 +391,7 @@ def _segments_name_other_work(text: str, title: str, context: set[str], series: 
     holding = [
         seg
         for seg in segments
-        if title_tokens_match(title, set(_tokens(seg)), TITLE_MATCH_THRESHOLD)
-        and not _is_series_label(_tokens(seg), title_tokens, series)
+        if _holds_title(title, seg) and not _is_series_label(_tokens(seg), title_tokens, series)
     ]
     # A title the separators split apart ("Star Wars: Thrawn") is judged whole.
     return all(
@@ -426,11 +432,7 @@ def _names_other_work(book: BookMetadata, release_title: str | None) -> bool:
     series = set(_tokens(book.series_name))
     text = release_title or ""
     parts = [part for part in _SLASH_SPLIT.split(text) if part.strip()]
-    holding_parts = [
-        part
-        for part in parts
-        if title_tokens_match(title, set(_tokens(part)), TITLE_MATCH_THRESHOLD)
-    ]
+    holding_parts = [part for part in parts if _holds_title(title, part)]
     if len(holding_parts) > 1 and any(
         _segments_name_other_work(part, title, context, series) for part in holding_parts
     ):

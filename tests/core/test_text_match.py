@@ -112,6 +112,64 @@ def test_numeral_tokens_write_small_numbers_as_digits(text, expected):
     assert text_match.numeral_tokens(text) == expected
 
 
+_WHA_6 = ["witch", "hat", "atelier", "vol", "6"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Witch Hat Atelier, Vol. 6", _WHA_6),
+        ("Witch Hat Atelier, Volume 6", _WHA_6),
+        ("Witch Hat Atelier Vol 6", _WHA_6),
+        ("Witch Hat Atelier vol.6", _WHA_6),
+        ("Witch Hat Atelier Vol6", _WHA_6),
+        ("Witch Hat Atelier volume06", _WHA_6),
+        ("Witch Hat Atelier v06", _WHA_6),
+        ("Witch Hat Atelier v6", _WHA_6),
+        ("Witch Hat Atelier, Volume 06", _WHA_6),
+        ("Witch Hat Atelier, Volume VI", _WHA_6),
+        ("Witch Hat Atelier, Volume Six", _WHA_6),
+        ("Witch Hat Atelier, Volume 6.5", [*_WHA_6, "5"]),
+        # Not a marker: a word that only starts like one, or the word without a number.
+        ("Voltron", ["voltron"]),
+        ("Volcano", ["volcano"]),
+        ("v2ray", ["v2ray"]),
+        ("Vol de nuit", ["vol", "de", "nuit"]),
+        ("Turn Up the Volume", ["turn", "up", "the", "volume"]),
+        ("Henry V", ["henry", "5"]),
+    ],
+)
+def test_volume_tokens_write_any_volume_marker_as_vol_before_its_number(text, expected):
+    assert text_match.volume_tokens(text) == expected
+
+
+def test_significant_volume_tokens_keep_the_marker_and_its_number():
+    assert text_match.significant_volume_tokens("The Witch Hat Atelier, v06") == _WHA_6
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Dune", "The Book of Lost Tales, Part II", "Ready Player One", "Catch-22", "Vol de nuit"],
+)
+def test_titles_without_a_volume_number_tokenise_as_before(title):
+    assert text_match.volume_tokens(title) == text_match.numeral_tokens(title)
+    assert text_match.significant_volume_tokens(title) == text_match.significant_tokens(title)
+
+
+def test_the_shared_title_match_still_compares_volume_words_as_written():
+    # The library check and the other matchers keep their behaviour; only auto-download
+    # reads the volume marker as one word.
+    haystack = set(text_match.tokens("Witch Hat Atelier, Volume 6"))
+
+    assert text_match.title_tokens_match("Witch Hat Atelier, Vol. 6", haystack) is False
+    assert text_match.significant_tokens("Witch Hat Atelier v06") == [
+        "witch",
+        "hat",
+        "atelier",
+        "v06",
+    ]
+
+
 def test_tokens_keep_numbers_as_written():
     assert text_match.tokens("Book Three, Part II") == ["book", "three", "part", "ii"]
 

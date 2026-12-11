@@ -2412,6 +2412,131 @@ class TestNumberedVolumes:
         assert _matches(book, release_title)
 
 
+def _volume(title, *, author="Kamome Shirahama"):
+    return _book(provider_id="1", title=title, authors=[author], language="en")
+
+
+def _volume_matches(book, release_title, *, author="Kamome Shirahama; Stephen Kohler"):
+    release = _release(
+        source="direct_download",
+        source_id="x",
+        title=release_title,
+        format="cbz",
+        language="en",
+        extra={"author": author},
+    )
+    return auto_download.strict_match(
+        release, book, content_type="ebook", ebook_formats={"cbz", "cbr"}, languages=["en"]
+    )
+
+
+class TestVolumeMarkers:
+    """ "Vol. 6", "Volume 6" and "v06" name one volume; "Volume 5" names another."""
+
+    def test_the_hardcover_vol_matches_the_sources_volume(self):
+        book = _volume("Witch Hat Atelier, Vol. 6")
+
+        assert auto_download._title_match(book, "Witch Hat Atelier, Volume 6")
+        assert _volume_matches(book, "Witch Hat Atelier, Volume 6")
+
+    @pytest.mark.parametrize(
+        ("wanted", "release_title"),
+        [
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Volume 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Vol 6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier vol.6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v06 (2022) (Digital)"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier v6"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Volume 06"),
+            ("Witch Hat Atelier, Volume 6", "Witch Hat Atelier, Vol. 6"),
+            ("Witch Hat Atelier v06", "Witch Hat Atelier, Volume 6"),
+            # The number in a numeral form reads as it does without a marker.
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Volume VI"),
+            ("Witch Hat Atelier, Vol. 6", "Witch Hat Atelier, Volume Six"),
+            ("Witch Hat Atelier, Volume VI", "Witch Hat Atelier v06"),
+        ],
+    )
+    def test_the_volume_matches_however_its_marker_is_written(self, wanted, release_title):
+        assert _volume_matches(_volume(wanted), release_title)
+
+    @pytest.mark.parametrize(
+        "release_title",
+        [
+            "Witch Hat Atelier, Volume 5",
+            "Witch Hat Atelier, Volume 16",
+            "Witch Hat Atelier, Volume 60",
+            "Witch Hat Atelier v05",
+            "Witch Hat Atelier, Volume 6.5",
+            "Witch Hat Atelier, Volume 1",
+            "Witch Hat Atelier v06-07",
+        ],
+    )
+    def test_another_volume_number_is_rejected(self, release_title):
+        assert not _volume_matches(_volume("Witch Hat Atelier, Vol. 6"), release_title)
+
+    @pytest.mark.parametrize(
+        "release_title",
+        [
+            "That Time I Got Reincarnated as a Slime, Volume 5",
+            "That Time I Got Reincarnated as a Slime, Vol. 7",
+            "That Time I Got Reincarnated as a Slime v05",
+            "That Time I Got Reincarnated as a Slime v16 (Digital)",
+            "That Time I Got Reincarnated as a Slime, Volume 60",
+        ],
+    )
+    def test_a_long_title_with_another_volume_number_is_rejected(self, release_title):
+        # Eight significant words: one wrong token still clears the title threshold, so
+        # the sequel-number guard is what turns another volume away.
+        book = _volume("That Time I Got Reincarnated as a Slime, Vol. 6", author="Fuse")
+
+        assert auto_download._title_match(book, release_title)
+        assert not _volume_matches(book, release_title, author="Fuse; Taiki Kawakami")
+
+    def test_a_long_title_with_its_own_volume_matches(self):
+        book = _volume("That Time I Got Reincarnated as a Slime, Vol. 6", author="Fuse")
+
+        assert _volume_matches(
+            book, "That Time I Got Reincarnated as a Slime v06", author="Fuse; Taiki Kawakami"
+        )
+
+    def test_the_french_word_vol_is_matched_as_written(self):
+        book = _volume("Vol de nuit", author="Antoine de Saint-Exupéry")
+
+        assert _volume_matches(book, "Vol de nuit", author="Antoine de Saint-Exupéry")
+        assert not _volume_matches(book, "Volume de nuit", author="Antoine de Saint-Exupéry")
+
+    @pytest.mark.parametrize(
+        ("wanted", "release_title", "expected"),
+        [
+            ("Voltron", "Voltron", True),
+            ("Volcano", "Volcano", True),
+            ("v2ray Handbook", "v2ray Handbook", True),
+            ("Voltron", "Vol 1", False),
+        ],
+    )
+    def test_words_that_only_start_like_a_marker_are_left_alone(
+        self, wanted, release_title, expected
+    ):
+        book = _volume(wanted, author="Jane Writer")
+
+        assert _volume_matches(book, release_title, author="Jane Writer") is expected
+
+    @pytest.mark.parametrize(
+        ("wanted", "author", "release_title", "expected"),
+        [
+            ("Dune", "Frank Herbert", "Dune - Frank Herbert [m4b]", True),
+            ("Dune", "Frank Herbert", "Dune Messiah - Frank Herbert [m4b]", False),
+            ("Mistborn", "Brandon Sanderson", "Mistborn 2 - Brandon Sanderson [m4b]", False),
+            ("Ready Player One", "Ernest Cline", "Ready Player 1 - Ernest Cline [m4b]", True),
+            ("Ready Player One", "Ernest Cline", "Ready Player Two - Ernest Cline [m4b]", False),
+        ],
+    )
+    def test_titles_without_a_volume_marker_match_as_before(
+        self, wanted, author, release_title, expected
+    ):
+        assert _matches(_book(title=wanted, authors=[author]), release_title) is expected
+
+
 class TestAuthorLookup:
     """An AudiobookBay listing title without " - Author" names nobody; the detail page
     is asked, for a few releases that fail on the author alone, and the strict match
