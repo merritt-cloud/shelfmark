@@ -40,6 +40,15 @@ _thread_lock = threading.Lock()
 # Prevents a scheduled cycle and a manual "Sync now" from overlapping.
 _run_lock = threading.Lock()
 
+# Whether an on-request pass (run_for_requests) holds _run_lock, and how many such passes
+# have let it go. Only that pass writes them, so with AUTO_DOWNLOAD_ON_REQUEST off they never
+# move and the loop behaves as it always has. See _lost_to_on_request_pass.
+_on_request_holding = False
+_on_request_releases = 0
+# How soon the loop tries again when an on-request pass held the lock. A pass is one request's
+# search, seconds to minutes, so this costs the cycle little and never hammers anything.
+_ON_REQUEST_RETRY_SECONDS = _MIN_INTERVAL_SECONDS
+
 _OVERDUE_INTERVALS = 2  # A cycle this many intervals late is reported as a problem.
 
 # A cycle still running after this long is stuck, not slow. Every call it makes has its
@@ -364,13 +373,14 @@ def _requests_body(
 def _run_cycle(
     deadline: SearchDeadline,
     box: dict[str, Any],
-    body: Callable[..., dict[str, Any]] = _cycle_body,
+    body: Callable[..., dict[str, Any]] | None = None,
     **kwargs: Any,
 ) -> None:
     """Worker-thread entry: run one cycle under its budget and leave the outcome in ``box``."""
     with _in_cycle(deadline):
         try:
-            box["result"] = body(**kwargs)
+            # Looked up now, not at import, so a replaced _cycle_body is the one that runs.
+            box["result"] = (body or _cycle_body)(**kwargs)
         except BaseException as exc:  # noqa: BLE001 - handed back to run_once, which re-raises
             box["error"] = exc
 
@@ -482,9 +492,11 @@ def run_for_requests(
     Returns ``{"status": "ok", "auto_download": <pass summary>, "requests": {id: row}}``,
     or ``{"status": ...}`` when it could not run (unconfigured, stuck, timeout).
     """
+    global _on_request_holding, _on_request_releases
     timeout = _cycle_timeout()
     if not _run_lock.acquire(timeout=timeout if lock_timeout is None else lock_timeout):
         return None
+    _on_request_holding = True
     try:
         with _ctx_lock:
             user_db = _ctx.get("user_db")
@@ -528,6 +540,10 @@ def run_for_requests(
             raise box["error"]
         return box["result"]
     finally:
+        # Both before the release: once the lock is free, the loop must already see this
+        # pass as finished (see _lost_to_on_request_pass).
+        _on_request_holding = False
+        _on_request_releases += 1
         _run_lock.release()
 
 
@@ -584,6 +600,22 @@ def _wait_for_next_cycle() -> None:
             logger.exception("Hardcover scheduler: quick retry failed")
 
 
+def _lost_to_on_request_pass(result: dict[str, Any], releases_before: int) -> bool:
+    """Whether a busy cycle found an on-request pass holding the lock, not a "Sync now".
+
+    The flag alone would race: the pass can finish between run_once failing to get the lock
+    and this check, and the flag is down again by then. A pass that held the lock when
+    run_once tried it is either still holding it (flag up) or has let it go since, and
+    letting go bumps the release count, which the loop read before calling run_once. Both
+    are written before the lock is released, so one of the two is always seen. The one gap
+    left is the instant between the pass taking the lock and raising the flag on the next
+    line; a cycle that lands there waits the interval, as every busy cycle used to.
+    """
+    return result.get("status") == "busy" and (
+        _on_request_holding or _on_request_releases != releases_before
+    )
+
+
 def _scheduler_loop() -> None:
     logger.info("Hardcover scheduler started")
     time.sleep(_WARMUP_SECONDS)
@@ -591,8 +623,14 @@ def _scheduler_loop() -> None:
         try:
             if _enabled():
                 logger.info("Hardcover scheduler: starting cycle")
+                releases_before = _on_request_releases
                 result = run_once()
                 logger.info("Hardcover scheduler: cycle result %s", result)
+                if _lost_to_on_request_pass(result, releases_before):
+                    # A new request's attempt is short; waiting a whole interval for it would
+                    # put off the shelf import, retries and the health record for hours.
+                    time.sleep(_ON_REQUEST_RETRY_SECONDS)
+                    continue
         except Exception:
             logger.exception("Hardcover scheduler: cycle failed")
         try:

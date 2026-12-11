@@ -701,3 +701,121 @@ def test_the_cycle_may_use_most_of_the_interval_but_at_least_an_hour(monkeypatch
 
     _configure(monkeypatch, HARDCOVER_SYNC_INTERVAL=30, HARDCOVER_SYNC_INTERVAL_UNIT="minutes")
     assert scheduler._cycle_timeout() == scheduler._CYCLE_TIMEOUT_SECONDS
+
+
+def test_run_once_runs_whatever_cycle_body_is_in_place_when_it_is_called(monkeypatch):
+    scheduler.configure(_FakeUserDB(), object(), None)
+    monkeypatch.setattr(scheduler, "_cycle_body", lambda **_kwargs: {"status": "replaced"})
+
+    assert scheduler.run_once() == {"status": "replaced"}
+
+
+class TestOnRequestPassAndTheLoop:
+    """A scheduled cycle that finds an on-request pass holding the lock is not lost."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_marks(self, monkeypatch):
+        monkeypatch.setattr(scheduler, "_on_request_holding", False)
+        monkeypatch.setattr(scheduler, "_on_request_releases", 0)
+
+    @staticmethod
+    def _run_loop(monkeypatch, cycle_results):
+        """Run the loop until it would wait an interval; return what it slept and ran."""
+        sleeps: list[float] = []
+        runs: list[int] = []
+
+        def _run_once():
+            runs.append(len(runs))
+            outcome = cycle_results[len(runs) - 1]
+            return outcome() if callable(outcome) else outcome
+
+        def _wait():
+            raise KeyboardInterrupt  # the loop chose the interval wait; stop the test here
+
+        monkeypatch.setattr(scheduler.time, "sleep", sleeps.append)
+        monkeypatch.setattr(scheduler, "_enabled", lambda: True)
+        monkeypatch.setattr(scheduler, "run_once", _run_once)
+        monkeypatch.setattr(scheduler, "_wait_for_next_cycle", _wait)
+        with pytest.raises(KeyboardInterrupt):
+            scheduler._scheduler_loop()
+        return sleeps, runs
+
+    @pytest.mark.parametrize("pass_ends", ["after the check", "between busy and the check"])
+    def test_a_cycle_that_finds_an_on_request_pass_running_tries_again_soon_instead_of_waiting_an_interval(
+        self, monkeypatch, pass_ends
+    ):
+        def _busy_with_pass():
+            if pass_ends == "after the check":
+                scheduler._on_request_holding = True
+            else:
+                # The pass held the lock when the cycle tried it, then let go before the
+                # loop looked: the flag is already down, the release count is not.
+                scheduler._on_request_releases += 1
+            return {"status": "busy"}
+
+        def _ok():
+            scheduler._on_request_holding = False
+            return {"status": "ok"}
+
+        sleeps, runs = self._run_loop(monkeypatch, [_busy_with_pass, _busy_with_pass, _ok])
+
+        # Warm-up, then two short waits; the third try ran, and only then the interval wait.
+        assert sleeps == [
+            scheduler._WARMUP_SECONDS,
+            scheduler._ON_REQUEST_RETRY_SECONDS,
+            scheduler._ON_REQUEST_RETRY_SECONDS,
+        ]
+        assert scheduler._ON_REQUEST_RETRY_SECONDS < scheduler._interval_seconds()
+        assert len(runs) == 3
+
+    def test_a_cycle_that_is_busy_for_another_reason_waits_the_interval_as_before(
+        self, monkeypatch
+    ):
+        sleeps, runs = self._run_loop(monkeypatch, [{"status": "busy"}])
+
+        assert sleeps == [scheduler._WARMUP_SECONDS]
+        assert len(runs) == 1
+
+    @pytest.mark.parametrize("ending", ["raises", "times out"])
+    def test_the_on_request_flag_is_cleared_when_the_pass_raises_or_times_out(
+        self, monkeypatch, ending
+    ):
+        scheduler.configure(_FakeUserDB(), object(), None)
+        monkeypatch.setattr(scheduler, "_cycle_timeout", lambda: 0.2)
+        seen: dict[str, bool] = {}
+        release = threading.Event()
+
+        def _body(**_kwargs):
+            seen["holding"] = scheduler._on_request_holding
+            if ending == "raises":
+                msg = "search exploded"
+                raise RuntimeError(msg)
+            release.wait(5)
+            return {"status": "ok"}
+
+        monkeypatch.setattr(scheduler, "_requests_body", _body)
+        try:
+            if ending == "raises":
+                with pytest.raises(RuntimeError):
+                    scheduler.run_for_requests(frozenset({1}), lock_timeout=1.0)
+            else:
+                result = scheduler.run_for_requests(frozenset({1}), lock_timeout=1.0)
+                assert result is not None
+                assert result["status"] == "timeout"
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "AutoDownloadOnRequestPass":
+                    thread.join(timeout=5)
+
+        assert seen == {"holding": True}
+        assert scheduler._on_request_holding is False
+        assert scheduler._on_request_releases == 1
+        assert scheduler._run_lock.locked() is False
+
+    def test_a_pass_that_never_got_the_lock_leaves_no_mark(self):
+        with scheduler._run_lock:
+            assert scheduler.run_for_requests(frozenset({1}), lock_timeout=0.05) is None
+
+        assert scheduler._on_request_holding is False
+        assert scheduler._on_request_releases == 0
