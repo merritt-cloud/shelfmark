@@ -321,25 +321,95 @@ def test_the_same_hardcover_id_is_not_duplicated_and_the_file_is_not_rewritten(
     assert not target.exists()
 
 
-def test_the_unique_identifier_element_is_never_touched_even_when_it_is_a_hardcover_id(
-    tmp_path, module_log
+V2_UID_LINE = f'<dc:identifier id="BookId" opf:scheme="UUID">{UID}</dc:identifier>'
+V2_UID_HARDCOVER_LINE = '<dc:identifier id="BookId" opf:scheme="hardcover-id">999</dc:identifier>'
+V3_UID_LINE = f'<dc:identifier id="BookId">{UID}</dc:identifier>'
+V3_UID_HARDCOVER_LINE = '<dc:identifier id="BookId">hardcover-id:999</dc:identifier>'
+
+
+def test_an_epub2_whose_unique_identifier_is_another_hardcover_id_gets_the_requests_id_last(
+    tmp_path,
 ):
-    opf = opf_v2().replace(
-        f'<dc:identifier id="BookId" opf:scheme="UUID">{UID}</dc:identifier>',
-        '<dc:identifier id="BookId" opf:scheme="hardcover-id">999</dc:identifier>',
+    # Calibre keeps the last hardcover-id of an EPUB 2 package, so ours goes after it.
+    opf = opf_v2().replace(V2_UID_LINE, V2_UID_HARDCOVER_LINE)
+    source = build_epub(tmp_path / "book.epub", opf)
+    target = tmp_path / "out.epub"
+
+    assert embed(source, target, isbn="9780765326355") is True
+
+    new_opf = read_member(target, "OEBPS/content.opf")
+    assert new_opf == opf.encode().replace(
+        b"  </metadata>", (V2_HARDCOVER_LINE + V2_ISBN_LINE).encode() + b"  </metadata>"
+    )
+    assert b'unique-identifier="BookId"' in new_opf
+    assert identifiers(new_opf) == [
+        ("hardcover-id", "999", "BookId"),
+        ("hardcover-id", "12345", None),
+        ("ISBN", "9780765326355", None),
+    ]
+
+
+def test_an_epub3_whose_unique_identifier_is_another_hardcover_id_gets_the_requests_id_first(
+    tmp_path,
+):
+    # Calibre keeps the first hardcover-id of an EPUB 3 package, so ours goes before it.
+    opf = opf_v3().replace(V3_UID_LINE, V3_UID_HARDCOVER_LINE)
+    source = build_epub(tmp_path / "book.epub", opf)
+    target = tmp_path / "out.epub"
+
+    assert embed(source, target, isbn="9780765326355") is True
+
+    new_opf = read_member(target, "OEBPS/content.opf")
+    assert new_opf == opf.encode().replace(
+        V3_UID_HARDCOVER_LINE.encode(),
+        V3_HARDCOVER_LINE.strip().encode() + b"\n    " + V3_UID_HARDCOVER_LINE.encode(),
+    ).replace(b"  </metadata>", V3_ISBN_LINE.encode() + b"  </metadata>")
+    assert b'unique-identifier="BookId"' in new_opf
+    assert identifiers(new_opf) == [
+        (None, "hardcover-id:12345", None),
+        (None, "hardcover-id:999", "BookId"),
+        (None, "isbn:9780765326355", None),
+    ]
+
+
+def test_an_epub3_hardcover_unique_identifier_sharing_a_line_gets_ours_inline_before_it(
+    tmp_path,
+):
+    opf = opf_v3().replace(
+        f"<dc:language>en</dc:language>\n    {V3_UID_LINE}",
+        f"<dc:language>en</dc:language>{V3_UID_HARDCOVER_LINE}",
     )
     source = build_epub(tmp_path / "book.epub", opf)
     target = tmp_path / "out.epub"
 
     assert embed(source, target) is True
 
-    ids = identifiers(read_member(target, "OEBPS/content.opf"))
-    assert ids[0] == ("hardcover-id", "999", "BookId")
-    assert ids[-1] == ("hardcover-id", "12345", None)
-    # Calibre now sees two Hardcover ids, so say so.
-    [warning] = messages(module_log, logging.WARNING)
-    assert "999" in warning
-    assert "12345" in warning
+    assert read_member(target, "OEBPS/content.opf") == opf.encode().replace(
+        V3_UID_HARDCOVER_LINE.encode(),
+        V3_HARDCOVER_LINE.strip().encode() + V3_UID_HARDCOVER_LINE.encode(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("opf", "uid_line"),
+    [
+        (opf_v2().replace(V2_UID_LINE, V2_UID_HARDCOVER_LINE), V2_UID_HARDCOVER_LINE),
+        (opf_v3().replace(V3_UID_LINE, V3_UID_HARDCOVER_LINE), V3_UID_HARDCOVER_LINE),
+    ],
+    ids=["epub2", "epub3"],
+)
+def test_a_hardcover_unique_identifier_warning_names_the_bare_ids(
+    tmp_path, module_log, opf, uid_line
+):
+    source = build_epub(tmp_path / "book.epub", opf)
+
+    assert embed(source, tmp_path / "out.epub") is True
+
+    assert messages(module_log, logging.WARNING) == [
+        "The EPUB's unique identifier is Hardcover id 999; the request's 12345 is written "
+        "so that it is the one Calibre keeps"
+    ]
+    assert uid_line.encode() in read_member(tmp_path / "out.epub", "OEBPS/content.opf")
 
 
 @pytest.mark.parametrize(

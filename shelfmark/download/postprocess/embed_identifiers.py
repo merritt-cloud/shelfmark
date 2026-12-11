@@ -384,6 +384,19 @@ def _line_layout(data: bytes, metadata: _Element, scan: _OpfScan) -> tuple[int, 
     return line_start, indent, newline
 
 
+def _insert_before(data: bytes, element: _Element, line: str) -> tuple[int, int, bytes]:
+    """An edit putting ``line`` just before ``element``, on its own line if it has one."""
+    line_start = element.start
+    while data[line_start - 1] in b" \t":
+        line_start -= 1
+    if data[line_start - 1 : line_start] != b"\n":
+        # The element shares a line with other content: insert inline, add no whitespace.
+        return element.start, element.start, line.encode("ascii")
+    newline = b"\r\n" if data[line_start - 2 : line_start] == b"\r\n" else b"\n"
+    block = line.encode("ascii") + newline + data[line_start : element.start]
+    return element.start, element.start, block
+
+
 def add_identifiers_to_opf(data: bytes, *, hardcover_id: str, isbn: str | None) -> bytes | None:
     """Return the OPF with the ids added or corrected, or None when it already has them.
 
@@ -418,6 +431,7 @@ def add_identifiers_to_opf(data: bytes, *, hardcover_id: str, isbn: str | None) 
     expected = list(before)
     has_hardcover = False
     has_isbn = False
+    unique_conflict: tuple[int, _Element] | None = None
     for index, element in enumerate(scan.identifiers):
         scheme = (element.attribute(OPF_NS, "scheme") or "").strip()
         value = "".join(element.text).strip()
@@ -436,13 +450,16 @@ def add_identifiers_to_opf(data: bytes, *, hardcover_id: str, isbn: str | None) 
             has_hardcover = True
             continue
         if is_unique:
-            # The package's own id is never changed; ours is added beside it.
+            # The package's own id is never changed; ours is added beside it, placed so
+            # that it is the one Calibre keeps (see below).
+            bare = value if scheme.lower() == HARDCOVER_SCHEME else value.partition(":")[2]
             logger.warning(
-                "The EPUB's unique identifier is Hardcover id %s; adding the request's %s "
-                "beside it, so Calibre will see both",
-                value,
+                "The EPUB's unique identifier is Hardcover id %s; the request's %s is written "
+                "so that it is the one Calibre keeps",
+                bare.strip(),
                 hardcover_id,
             )
+            unique_conflict = unique_conflict or (index, element)
             continue
         has_hardcover = True
         if element.self_closing:
@@ -454,12 +471,19 @@ def add_identifiers_to_opf(data: bytes, *, hardcover_id: str, isbn: str | None) 
 
     additions: list[str] = []
     if not has_hardcover:
-        additions.append(
-            _new_identifier(
-                metadata.scope, epub3=epub3, scheme=HARDCOVER_SCHEME, value=hardcover_id
-            )
+        new_hardcover = _new_identifier(
+            metadata.scope, epub3=epub3, scheme=HARDCOVER_SCHEME, value=hardcover_id
         )
-        expected.append(_expected_addition(HARDCOVER_SCHEME, hardcover_id, epub3=epub3))
+        expected_hardcover = _expected_addition(HARDCOVER_SCHEME, hardcover_id, epub3=epub3)
+        if epub3 and unique_conflict is not None:
+            # Calibre keeps the FIRST hardcover-id of an EPUB 3 package (the last of an
+            # EPUB 2 one, where the usual append already wins), so ours goes before it.
+            conflict_index, conflict = unique_conflict
+            edits.append(_insert_before(data, conflict, new_hardcover))
+            expected.insert(conflict_index, expected_hardcover)
+        else:
+            additions.append(new_hardcover)
+            expected.append(expected_hardcover)
     if isbn and not has_isbn:
         additions.append(_new_identifier(metadata.scope, epub3=epub3, scheme="ISBN", value=isbn))
         expected.append(_expected_addition("ISBN", isbn, epub3=epub3))
