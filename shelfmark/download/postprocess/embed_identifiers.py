@@ -149,8 +149,15 @@ def normalize_isbn(value: object) -> str | None:
 
 
 def request_identifiers(task: DownloadTask) -> RequestIdentifiers | None:
-    """Return the ids to embed for this task, or None when there is nothing to do."""
-    if not core_config.config.get("EMBED_REQUEST_IDENTIFIERS", False):
+    """Return the request's ids for this task, or None when there is nothing to do.
+
+    Read once per download for both uses of the ids (EPUB metadata and the file-name
+    tag); each use checks its own setting.
+    """
+    if not (
+        core_config.config.get("EMBED_REQUEST_IDENTIFIERS", False)
+        or core_config.config.get("TAG_REQUEST_ID_IN_FILENAME", False)
+    ):
         return None
     request_id = task.request_id
     if request_id is None:
@@ -190,6 +197,15 @@ def request_identifiers(task: DownloadTask) -> RequestIdentifiers | None:
             break
         logger.debug("Task %s: ignoring invalid %s %r", task.task_id, key, raw)
     return RequestIdentifiers(hardcover_id=hardcover_id, isbn=isbn)
+
+
+def lookup_request_identifiers(task: DownloadTask) -> RequestIdentifiers | None:
+    """request_identifiers, but never raises: the ids are optional for a download."""
+    try:
+        return request_identifiers(task)
+    except Exception as exc:  # noqa: BLE001 - this optional step must never fail a download
+        logger.warning("Task %s: not using the request's ids: %s", task.task_id, exc)
+        return None
 
 
 # --- the OPF edit --------------------------------------------------------------------
@@ -800,6 +816,11 @@ def _is_shelfmark_copy(path: Path, task: DownloadTask, staging_dirs: Sequence[Pa
         return False
 
 
+def is_multi_book(task: DownloadTask) -> bool:
+    """Whether the download is a pack of several books (see resolve_book_groups)."""
+    return bool(task.book_plan or task.multi_book)
+
+
 def _can_substitute(files: Sequence[Path], task: DownloadTask, organization_mode: str) -> bool:
     """Whether a copy at another path is transferred under the same name as the original.
 
@@ -808,7 +829,7 @@ def _can_substitute(files: Sequence[Path], task: DownloadTask, organization_mode
     numbers parts by sorting full paths, and packs and skipped files match by
     release-relative paths: a copy elsewhere would change those, so it is not made.
     """
-    if task.book_plan or task.multi_book or task.ignored_files:
+    if is_multi_book(task) or task.ignored_files:
         return False
     return len(files) == 1 or organization_mode in _ORGANIZATIONS_KEEPING_NAMES
 
@@ -834,6 +855,24 @@ def embed_request_identifiers(
     organization_mode: str,
     staging_dirs: Sequence[Path] = (),
 ) -> EmbedOutcome:
+    """Look the request up and write its ids into each prepared EPUB; see below."""
+    return embed_identifiers_for_request(
+        files,
+        task,
+        lookup_request_identifiers(task),
+        organization_mode=organization_mode,
+        staging_dirs=staging_dirs,
+    )
+
+
+def embed_identifiers_for_request(
+    files: Sequence[Path],
+    task: DownloadTask,
+    ids: RequestIdentifiers | None,
+    *,
+    organization_mode: str,
+    staging_dirs: Sequence[Path] = (),
+) -> EmbedOutcome:
     """Write the request's ids into each prepared EPUB before it is transferred.
 
     Never raises and never fails the download: a file that cannot be handled is handed
@@ -843,12 +882,7 @@ def embed_request_identifiers(
     task while preparing it (archive extraction).
     """
     unchanged = EmbedOutcome(files=list(files))
-    try:
-        ids = request_identifiers(task)
-    except Exception as exc:  # noqa: BLE001 - this optional step must never fail a download
-        logger.warning("Task %s: not embedding request ids: %s", task.task_id, exc)
-        return unchanged
-    if ids is None:
+    if ids is None or not core_config.config.get("EMBED_REQUEST_IDENTIFIERS", False):
         return unchanged
 
     result = list(files)

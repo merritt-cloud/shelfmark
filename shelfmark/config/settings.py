@@ -1312,6 +1312,21 @@ def download_settings() -> list[SettingsField]:
                 "value": "folder",
             },
         ),
+        CheckboxField(
+            key="TAG_REQUEST_ID_IN_FILENAME",
+            label="Add the requested book's Hardcover id to the file name",
+            description=(
+                "Ends the delivered file's name with [hardcover-id N] for a request that names a "
+                "Hardcover book, whatever the format. Only turn this on when the library that "
+                "imports the file removes the tag (Calibre-Web-Automated with the matching patch); "
+                "otherwise it stays in the name and can end up in the title."
+            ),
+            default=False,
+            show_when={
+                "field": "BOOKS_OUTPUT_MODE",
+                "value": "folder",
+            },
+        ),
         HeadingField(
             key="booklore_heading",
             title="Grimmory",

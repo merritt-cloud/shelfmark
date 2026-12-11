@@ -159,6 +159,30 @@ def test_download_settings_embed_request_identifiers_is_an_opt_in_folder_output_
     assert keys.index("EMBED_REQUEST_IDENTIFIERS") < keys.index("booklore_heading")
 
 
+def test_download_settings_tag_request_id_in_filename_follows_the_embedding_checkbox():
+    from shelfmark.config.settings import download_settings
+    from shelfmark.core.settings_registry import CheckboxField
+
+    fields = download_settings()
+    keys = [getattr(field, "key", None) for field in fields]
+    field = fields[keys.index("TAG_REQUEST_ID_IN_FILENAME")]
+    embed = fields[keys.index("EMBED_REQUEST_IDENTIFIERS")]
+
+    assert isinstance(field, CheckboxField)
+    assert field.default is False
+    assert field.env_supported is True
+    assert field.get_env_var_name() == "TAG_REQUEST_ID_IN_FILENAME"
+    assert field.label == "Add the requested book's Hardcover id to the file name"
+    assert field.description == (
+        "Ends the delivered file's name with [hardcover-id N] for a request that names a "
+        "Hardcover book, whatever the format. Only turn this on when the library that imports "
+        "the file removes the tag (Calibre-Web-Automated with the matching patch); otherwise it "
+        "stays in the name and can end up in the title."
+    )
+    assert field.show_when == embed.show_when
+    assert keys.index("TAG_REQUEST_ID_IN_FILENAME") == keys.index("EMBED_REQUEST_IDENTIFIERS") + 1
+
+
 def test_download_settings_destination_test_buttons_exist():
     from shelfmark.config.settings import download_settings
 

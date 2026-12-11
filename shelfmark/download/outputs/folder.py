@@ -96,7 +96,11 @@ def process_folder_output(
     preserve_source_on_failure: bool = False,
 ) -> str | None:
     """Post-process download to the configured folder destination."""
-    from shelfmark.download.postprocess.embed_identifiers import embed_request_identifiers
+    from shelfmark.download.postprocess.embed_identifiers import (
+        embed_identifiers_for_request,
+        lookup_request_identifiers,
+    )
+    from shelfmark.download.postprocess.filename_tag import file_name_tag
     from shelfmark.download.postprocess.packs import drop_ignored_files
     from shelfmark.download.postprocess.pipeline import (
         CustomScriptContext,
@@ -137,9 +141,11 @@ def process_folder_output(
         return None
 
     # Before the transfer: the library's watcher imports a file as soon as it appears.
-    embedded = embed_request_identifiers(
+    request_ids = lookup_request_identifiers(task)
+    embedded = embed_identifiers_for_request(
         prepared.files,
         task,
+        request_ids,
         organization_mode=plan.organization_mode,
         # What prepare created for this task; the working path may be the client's own.
         staging_dirs=[p for p in prepared.cleanup_paths if p != prepared.working_path],
@@ -222,6 +228,7 @@ def process_folder_output(
             record_step(steps, "cleanup_staging", path=str(prepared.working_path))
         log_plan_steps(task.task_id, steps)
 
+        name_tag = file_name_tag(task, request_ids)
         final_paths, error, op_counts = transfer_book_files(
             prepared.files,
             destination=plan.destination,
@@ -231,6 +238,7 @@ def process_folder_output(
             preserve_source=preserve_source,
             organization_mode=plan.organization_mode,
             source_root=source_path,
+            rename_destination=name_tag,
         )
 
         if error:
@@ -245,6 +253,8 @@ def process_folder_output(
             plan.destination,
             _format_op_counts(op_counts),
         )
+        if name_tag:
+            name_tag.log_delivered(final_paths)
         if use_hardlink and op_counts.get("copy", 0):
             logger.warning(
                 "Task %s: hardlink requested but %d of %d file(s) copied (fallback)",
