@@ -214,6 +214,15 @@ def hardcover_sync_settings() -> list[SettingsField]:
             default=False,
         ),
         CheckboxField(
+            key="AUTO_DOWNLOAD_ON_REQUEST",
+            label="Download requests as they come in",
+            description=(
+                "Try a new request straight away instead of waiting for the next sync "
+                "interval. Needs automatic downloads to be on."
+            ),
+            default=False,
+        ),
+        CheckboxField(
             key="AUTO_DOWNLOAD_FULFIL_BOOK_REQUESTS",
             label="Also fulfil users' book requests",
             description=(

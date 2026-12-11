@@ -40,6 +40,15 @@ _thread_lock = threading.Lock()
 # Prevents a scheduled cycle and a manual "Sync now" from overlapping.
 _run_lock = threading.Lock()
 
+# Whether an on-request pass (run_for_requests) holds _run_lock, and how many such passes
+# have let it go. Only that pass writes them, so with AUTO_DOWNLOAD_ON_REQUEST off they never
+# move and the loop behaves as it always has. See _lost_to_on_request_pass.
+_on_request_holding = False
+_on_request_releases = 0
+# How soon the loop tries again when an on-request pass held the lock. A pass is one request's
+# search, seconds to minutes, so this costs the cycle little and never hammers anything.
+_ON_REQUEST_RETRY_SECONDS = _MIN_INTERVAL_SECONDS
+
 _OVERDUE_INTERVALS = 2  # A cycle this many intervals late is reported as a problem.
 
 # A cycle still running after this long is stuck, not slow. Every call it makes has its
@@ -337,11 +346,41 @@ def _cycle_body(
     }
 
 
-def _run_cycle(deadline: SearchDeadline, box: dict[str, Any], **kwargs: Any) -> None:
+def _requests_body(
+    user_db: UserDB,
+    queue_release: Callable[..., tuple[bool, str | None]],
+    db_path: str | None,
+    *,
+    request_ids: frozenset[int],
+) -> dict[str, Any]:
+    """The auto-download pass alone, for ``request_ids``, and what became of each request."""
+    from shelfmark.core.auto_download import auto_download_pending
+
+    summary = auto_download_pending(
+        user_db, queue_release=queue_release, db_path=db_path, only_request_ids=request_ids
+    )
+    # Read back here, inside the pass, so the caller does not need a database of its own.
+    # A request that could not be read is left out rather than reported as gone.
+    requests: dict[int, dict[str, Any] | None] = {}
+    for request_id in sorted(request_ids):
+        try:
+            requests[request_id] = user_db.get_request(request_id)
+        except Exception:  # noqa: BLE001 - the pass already ran; only its report is short
+            logger.debug("auto-download: could not read request %s back", request_id)
+    return {"status": "ok", "auto_download": summary, "requests": requests}
+
+
+def _run_cycle(
+    deadline: SearchDeadline,
+    box: dict[str, Any],
+    body: Callable[..., dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> None:
     """Worker-thread entry: run one cycle under its budget and leave the outcome in ``box``."""
     with _in_cycle(deadline):
         try:
-            box["result"] = _cycle_body(**kwargs)
+            # Looked up now, not at import, so a replaced _cycle_body is the one that runs.
+            box["result"] = (body or _cycle_body)(**kwargs)
         except BaseException as exc:  # noqa: BLE001 - handed back to run_once, which re-raises
             box["error"] = exc
 
@@ -438,6 +477,76 @@ def trigger_async(*, force: bool = True, scope: SyncScope = "all") -> bool:
     return True
 
 
+def run_for_requests(
+    request_ids: frozenset[int], *, lock_timeout: float | None = None
+) -> dict[str, Any] | None:
+    """Run the auto-download pass for ``request_ids`` only, between cycles.
+
+    Used to try a request as soon as it is filed. Unlike ``run_once`` it waits for a
+    running cycle, up to ``lock_timeout`` seconds (the cycle's own timeout by default),
+    and returns None if the lock never came free. It runs nothing but the pass: no shelf
+    import, no tagging, no backoff override. The pass gets a cycle's budget and the same
+    give-up handling, so a hung source cannot keep ``_run_lock`` from the scheduler. It is
+    not a cycle, so it is not recorded in ``status()``.
+
+    Returns ``{"status": "ok", "auto_download": <pass summary>, "requests": {id: row}}``,
+    or ``{"status": ...}`` when it could not run (unconfigured, stuck, timeout).
+    """
+    global _on_request_holding, _on_request_releases
+    timeout = _cycle_timeout()
+    if not _run_lock.acquire(timeout=timeout if lock_timeout is None else lock_timeout):
+        return None
+    _on_request_holding = True
+    try:
+        with _ctx_lock:
+            user_db = _ctx.get("user_db")
+            queue_release = _ctx.get("queue_release")
+            db_path = _ctx.get("db_path")
+        if user_db is None or queue_release is None:
+            return {"status": "unconfigured"}
+        if _live_abandoned_workers() >= _MAX_ABANDONED_WORKERS:
+            return {"status": "stuck", "abandoned_workers": len(_abandoned)}
+
+        deadline = SearchDeadline(timeout)
+        box: dict[str, Any] = {}
+        worker = threading.Thread(
+            target=_run_cycle,
+            args=(deadline, box, _requests_body),
+            kwargs={
+                "user_db": user_db,
+                "queue_release": queue_release,
+                "db_path": db_path,
+                "request_ids": request_ids,
+            },
+            daemon=True,
+            name="AutoDownloadOnRequestPass",
+        )
+        try:
+            deadline.start()
+            worker.start()
+            worker.join(timeout)
+            if worker.is_alive():
+                deadline.event.set()
+                logger.error(
+                    "auto-download on request: pass still running after %ds; giving up on it",
+                    int(timeout),
+                )
+                _abandoned.append(worker)
+                return {"status": "timeout", "timeout_seconds": int(timeout)}
+        finally:
+            deadline.cancel()
+
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+    finally:
+        # Both before the release: once the lock is free, the loop must already see this
+        # pass as finished (see _lost_to_on_request_pass).
+        _on_request_holding = False
+        _on_request_releases += 1
+        _run_lock.release()
+
+
 def _quick_retry_interval_seconds() -> float:
     """How often failed downloads are checked between cycles, 0 when switched off."""
     raw = app_config.get("AUTO_DOWNLOAD_FAILURE_RETRY_MINUTES", 0)
@@ -491,6 +600,22 @@ def _wait_for_next_cycle() -> None:
             logger.exception("Hardcover scheduler: quick retry failed")
 
 
+def _lost_to_on_request_pass(result: dict[str, Any], releases_before: int) -> bool:
+    """Whether a busy cycle found an on-request pass holding the lock, not a "Sync now".
+
+    The flag alone would race: the pass can finish between run_once failing to get the lock
+    and this check, and the flag is down again by then. A pass that held the lock when
+    run_once tried it is either still holding it (flag up) or has let it go since, and
+    letting go bumps the release count, which the loop read before calling run_once. Both
+    are written before the lock is released, so one of the two is always seen. The one gap
+    left is the instant between the pass taking the lock and raising the flag on the next
+    line; a cycle that lands there waits the interval, as every busy cycle used to.
+    """
+    return result.get("status") == "busy" and (
+        _on_request_holding or _on_request_releases != releases_before
+    )
+
+
 def _scheduler_loop() -> None:
     logger.info("Hardcover scheduler started")
     time.sleep(_WARMUP_SECONDS)
@@ -498,8 +623,14 @@ def _scheduler_loop() -> None:
         try:
             if _enabled():
                 logger.info("Hardcover scheduler: starting cycle")
+                releases_before = _on_request_releases
                 result = run_once()
                 logger.info("Hardcover scheduler: cycle result %s", result)
+                if _lost_to_on_request_pass(result, releases_before):
+                    # A new request's attempt is short; waiting a whole interval for it would
+                    # put off the shelf import, retries and the health record for hours.
+                    time.sleep(_ON_REQUEST_RETRY_SECONDS)
+                    continue
         except Exception:
             logger.exception("Hardcover scheduler: cycle failed")
         try:

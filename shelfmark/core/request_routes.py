@@ -15,6 +15,7 @@ from shelfmark.core.notifications import (
     notify_admin,
     notify_user,
 )
+from shelfmark.core.request_auto_download import notify_requests_created
 from shelfmark.core.request_helpers import (
     coerce_bool,
     coerce_int,
@@ -729,6 +730,8 @@ def register_request_routes(
             event=NotificationEvent.REQUEST_CREATED,
             request_row=created,
         )
+        # Never raises; with the setting off it returns before doing anything.
+        notify_requests_created([created])
 
         return jsonify(created), 201
 
@@ -822,6 +825,9 @@ def register_request_routes(
                 request_row=created,
             )
             results_by_index[index] = created
+        # Before the direct downloads: one of those failing returns early, and these
+        # rows are committed by then. Never raises; with the setting off it does nothing.
+        notify_requests_created(created_rows)
 
         for index, prepared in download_prepared_items:
             try:
