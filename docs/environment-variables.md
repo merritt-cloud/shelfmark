@@ -1156,6 +1156,7 @@ Custom label for the OIDC sign-in button on the login page.
 | `HARDCOVER_SYNC_INTERVAL` | How often the scheduled sync runs (minimum 1 minute). | number | `6` |
 | `HARDCOVER_SYNC_INTERVAL_UNIT` | Whether the sync interval is measured in minutes or hours. | string (choice) | `hours` |
 | `AUTO_DOWNLOAD_ENABLED` | Auto-approve and auto-download matching releases for Hardcover requests. Another user's request is only approved this way where their request policy already lets them download directly; the rest wait for an admin, unless the book is already in a library you check, which closes them. | boolean | `false` |
+| `AUTO_DOWNLOAD_ON_REQUEST` | Try a new request straight away instead of waiting for the next sync interval. Needs automatic downloads to be on. | boolean | `false` |
 | `AUTO_DOWNLOAD_FULFIL_BOOK_REQUESTS` | For users on Request Book, who leave the choice of release to an admin, pick the release automatically as an admin would: the same strict match, library check and retries as above, on every source not blocked for them. A request nothing matches stays pending for an admin. Requests under Request Release, and blocked ones, are not touched. Needs automatic downloads to be on. | boolean | `false` |
 | `AUTO_DOWNLOAD_SOURCE_PRIORITY` | Drag to set which release sources are tried first for audiobook requests. The first source with a strict match wins. Disabled sources are skipped. | JSON array | _empty list_ |
 | `AUTO_DOWNLOAD_EBOOK_SOURCE_PRIORITY` | Drag to set which release sources are tried first for ebook requests. The first source with a strict match wins. Disabled sources are skipped. | JSON array | _empty list_ |
@@ -1234,6 +1235,15 @@ Whether the sync interval is measured in minutes or hours.
 **Enable automatic downloads**
 
 Auto-approve and auto-download matching releases for Hardcover requests. Another user's request is only approved this way where their request policy already lets them download directly; the rest wait for an admin, unless the book is already in a library you check, which closes them.
+
+- **Type:** boolean
+- **Default:** `false`
+
+#### `AUTO_DOWNLOAD_ON_REQUEST`
+
+**Download requests as they come in**
+
+Try a new request straight away instead of waiting for the next sync interval. Needs automatic downloads to be on.
 
 - **Type:** boolean
 - **Default:** `false`
