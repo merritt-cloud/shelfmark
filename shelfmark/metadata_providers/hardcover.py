@@ -3103,7 +3103,17 @@ class HardcoverProvider(MetadataProvider):
 
         # Fallback to cached_contributors if no authors found
         if not authors:
-            for contrib in cached_contributors:
+            # cached_contributors also lists narrators, translators and illustrators, and the
+            # auto-download accepts a release naming any author; credit only a contributor whose
+            # role is blank or an author's, unless nobody is left.
+            authored = [
+                contrib
+                for contrib in cached_contributors
+                if not isinstance(contrib, dict)
+                or "author"
+                in (str(contrib.get("contribution") or "").strip() or "author").casefold()
+            ]
+            for contrib in authored or cached_contributors:
                 if isinstance(contrib, dict):
                     # Handle nested structure: {"author": {"name": "..."}, "contribution": ...}
                     if contrib.get("author", {}).get("name"):

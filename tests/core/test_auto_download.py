@@ -55,9 +55,9 @@ def _release(**overrides):
     return Release(**fields)
 
 
-def _strict(release, **kwargs):
+def _strict(release, book=None, **kwargs):
     kwargs.setdefault("audiobook_formats", AUDIOBOOK_FORMATS)
-    return auto_download.strict_match(release, _book(), **kwargs)
+    return auto_download.strict_match(release, book or _book(), **kwargs)
 
 
 @pytest.fixture
@@ -239,6 +239,111 @@ class TestStrictMatch:
 
     def test_a_release_without_a_title_does_not_match(self):
         assert _strict(_release(title=None)) is False
+
+
+def _omens(*authors, **overrides):
+    return _book(title="Good Omens", authors=list(authors), **overrides)
+
+
+GOOD_OMENS = _omens("Neil Gaiman", "Terry Pratchett", "Jane Doe")
+
+
+class TestCoAuthorMatch:
+    """A release may name any of the book's authors, and nobody else."""
+
+    def test_a_release_naming_only_the_second_author_passes(self):
+        assert _strict(_release(title="Good Omens - Terry Pratchett [M4B]"), GOOD_OMENS) is True
+
+    def test_a_release_naming_only_the_third_author_passes(self):
+        assert _strict(_release(title="Good Omens - Jane Doe [M4B]"), GOOD_OMENS) is True
+
+    def test_a_release_naming_the_primary_author_still_passes(self):
+        assert _strict(_release(title="Good Omens - Neil Gaiman [M4B]"), GOOD_OMENS) is True
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Good Omens - Graham Hancock [M4B]",
+            "Good Omens [M4B]",
+            # Same first names as two of the authors, different people.
+            "Good Omens - Terry Brooks [M4B]",
+            "Good Omens - Neil Stephenson [M4B]",
+            "Good Omens - Jane Austen [M4B]",
+        ],
+    )
+    def test_a_release_naming_none_of_the_authors_is_rejected(self, title):
+        assert _strict(_release(title=title, indexer=None), GOOD_OMENS) is False
+
+    def test_a_co_author_in_the_author_field_counts(self):
+        release = _release(title="Good Omens [M4B]", extra={"author": "Terry Pratchett"})
+
+        assert _strict(release, GOOD_OMENS) is True
+
+    def test_someone_else_in_the_author_field_does_not_count(self):
+        release = _release(title="Good Omens [M4B]", extra={"author": "Terry Brooks"})
+
+        assert _strict(release, GOOD_OMENS) is False
+
+    def test_a_co_author_in_the_indexer_name_counts(self):
+        release = _release(title="Good Omens [M4B]", indexer="Pratchett Archive")
+
+        assert _strict(release, GOOD_OMENS) is True
+
+    def test_a_co_author_counts_when_the_book_has_a_search_author(self):
+        book = _omens("Neil Gaiman", "Terry Pratchett", search_author="Neil Gaiman")
+
+        assert _strict(_release(title="Good Omens - Terry Pratchett [M4B]"), book) is True
+        assert _strict(_release(title="Good Omens - Terry Brooks [M4B]"), book) is False
+
+    @pytest.mark.parametrize("unreadable", ["村上春樹", "Q", "---", ""])
+    def test_an_unreadable_co_author_neither_matches_nor_blocks(self, unreadable):
+        book = _omens("Terry Pratchett", unreadable)
+
+        assert _strict(_release(title="Good Omens - Terry Pratchett [M4B]"), book) is True
+        assert _strict(_release(title="Good Omens - John Smith [M4B]"), book) is False
+        named = _release(title=f"Good Omens - {unreadable} [M4B]", extra={"author": unreadable})
+        assert _strict(named, book) is False
+
+    def test_an_unreadable_primary_author_does_not_open_the_match_to_everyone(self):
+        # Before co-authors counted, an unreadable first author meant "no author to check".
+        book = _book(title="Norwegian Wood", authors=["村上春樹", "Jay Rubin"])
+
+        assert _strict(_release(title="Norwegian Wood - Jay Rubin [M4B]"), book) is True
+        assert _strict(_release(title="Norwegian Wood - John Smith [M4B]"), book) is False
+
+    def test_a_book_whose_authors_are_all_unreadable_matches_on_the_other_rules_as_before(self):
+        # Pinned: with no readable author at all, the author rule has nothing to check.
+        book = _omens("村上春樹", "Q")
+
+        assert _strict(_release(title="Good Omens - John Smith [M4B]"), book) is True
+        assert _strict(_release(title="Bad Omens - John Smith [M4B]"), book) is False
+
+    def test_a_book_with_no_authors_matches_on_the_other_rules_as_before(self):
+        assert _strict(_release(title="Good Omens [M4B]"), _omens()) is True
+
+    def test_a_co_author_whose_surname_is_a_title_word_is_no_evidence(self):
+        # Every release of "Good Omens" carries "omens"; it says nothing about who wrote it.
+        book = _omens("Neil Gaiman", "Sarah Omens")
+
+        assert _strict(_release(title="Good Omens - John Smith [M4B]"), book) is False
+        assert _strict(_release(title="Good Omens - Neil Gaiman [M4B]"), book) is True
+
+    def test_a_co_author_whose_surname_is_a_number_is_no_evidence(self):
+        book = _omens("Neil Gaiman", "2020")
+
+        assert _strict(_release(title="Good Omens (2020) - John Smith [M4B]"), book) is False
+
+    @pytest.mark.parametrize(
+        ("content_type", "fmt", "suffix"),
+        [("audiobook", "m4b", "[M4B]"), ("ebook", "epub", "(epub)")],
+    )
+    def test_audiobook_and_ebook_requests_match_co_authors_alike(self, content_type, fmt, suffix):
+        def check(title):
+            release = _release(title=f"{title} {suffix}", format=fmt)
+            return _strict(release, GOOD_OMENS, content_type=content_type, ebook_formats={"epub"})
+
+        assert check("Good Omens - Terry Pratchett") is True
+        assert check("Good Omens - Terry Brooks") is False
 
 
 class TestPickBestRelease:

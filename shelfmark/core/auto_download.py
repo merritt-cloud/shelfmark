@@ -57,6 +57,7 @@ from shelfmark.core.text_match import (
     PACKAGING_MARKERS,
     STOPWORDS,
     author_surname,
+    canonical_numeral,
     extra_work_tokens,
     is_bundle_title,
     normalize_numerals,
@@ -141,10 +142,27 @@ def _ebook_formats() -> set[str]:
 
 
 def _author_surname_tokens(book: BookMetadata) -> list[str]:
-    """Return distinctive author tokens (prefer the surname of the primary author)."""
-    author = book.search_author or (book.authors[0] if book.authors else "")
-    surname = author_surname(author)
-    return [surname] if surname else []
+    """Surnames of the book's authors, any one of which a release may name; primary first.
+
+    A co-written book is often listed under its second author alone. An author whose name
+    yields no surname ("村上春樹") is skipped, never read as "no author to check": that
+    would let every release through for a book with a readable co-author. A co-author's
+    surname that is a number or one of the title's own words is skipped too, as every
+    release of the book can carry it ("Good Omens" by a "Sarah Omens").
+    """
+    primary = author_surname(book.search_author or (book.authors[0] if book.authors else ""))
+    surnames = [primary] if primary else []
+    title_words = set(_tokens(book.title)) | set(_tokens(book.search_title))
+    for author in book.authors or []:
+        surname = author_surname(author)
+        if (
+            surname
+            and surname not in surnames
+            and surname not in title_words
+            and not canonical_numeral(surname).isdigit()
+        ):
+            surnames.append(surname)
+    return surnames
 
 
 def _title_match(book: BookMetadata, release_title: str) -> bool:
@@ -156,13 +174,13 @@ def _title_match(book: BookMetadata, release_title: str) -> bool:
 
 
 def _author_match(book: BookMetadata, release: Release) -> bool:
-    surname = _author_surname_tokens(book)
-    if not surname:
+    surnames = _author_surname_tokens(book)
+    if not surnames:
         return True  # No author metadata to verify against; don't block on it.
     haystack = set(_tokens(release.title)) | set(_tokens(release.indexer))
     extra_author = release.extra.get("author") if isinstance(release.extra, dict) else None
     haystack |= set(_tokens(extra_author if isinstance(extra_author, str) else None))
-    return all(tok in haystack for tok in surname)
+    return any(tok in haystack for tok in surnames)
 
 
 def _audiobook_signal(release: Release, audiobook_formats: set[str]) -> bool:
