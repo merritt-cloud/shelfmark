@@ -38,10 +38,13 @@ _lock_timeout: float | None = None
 
 
 class _State:
-    """The queue of request ids, the worker that serves it, and a count for draining."""
+    """The queue of request ids, the worker that serves it, and a count for draining.
+
+    ``None`` on the queue stops the worker; only ``_stop_for_tests`` puts it there.
+    """
 
     def __init__(self) -> None:
-        self.queue: queue.Queue[int] = queue.Queue()
+        self.queue: queue.Queue[int | None] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.start_lock = threading.Lock()
         self.idle = threading.Condition()
@@ -106,24 +109,42 @@ def notify_requests_created(rows: Iterable[Mapping[str, Any]]) -> None:
         logger.exception("auto-download on request: could not queue the new request(s)")
 
 
-def _take_batch(state: _State) -> list[int]:
-    """Block for one id, then take whatever else is already waiting, so they share a pass."""
-    taken = [state.queue.get()]
+def _take_batch(state: _State) -> list[int] | None:
+    """Block for one id, then take whatever else is already waiting, so they share a pass.
+
+    None when the worker is told to stop.
+    """
+    first = state.queue.get()
+    if first is None:
+        return None
+    taken = [first]
     while True:
         try:
-            taken.append(state.queue.get_nowait())
+            item = state.queue.get_nowait()
         except queue.Empty:
             return taken
+        if item is None:
+            state.queue.put(None)  # stop once this batch is done
+            return taken
+        taken.append(item)
 
 
 def _worker_loop(state: _State) -> None:
     while True:
         taken = _take_batch(state)
+        if taken is None:
+            return
         try:
             _attempt(frozenset(taken))
-        except Exception:
+        except KeyboardInterrupt, SystemExit:
+            raise
+        except BaseException:
             # One bad attempt must not end the worker: later requests would never be tried.
-            logger.exception("auto-download on request: attempt failed")
+            # BaseException too: a pass can hand back a gevent Timeout or a GreenletExit.
+            logger.exception(
+                "auto-download on request: attempt for %s failed",
+                ", ".join(f"#{request_id}" for request_id in sorted(set(taken))),
+            )
         finally:
             with state.idle:
                 state.outstanding -= len(taken)
@@ -190,7 +211,8 @@ def _outcome(row: Mapping[str, Any] | None, summary: Mapping[str, Any], *, alone
     if row.get("admin_note") == IN_LIBRARY_NOTE:
         return "already in library; closed"
     if delivery not in {"none", ""}:
-        return "queued"
+        # Possibly by an earlier cycle: "dispatched" says it is on its way, not who sent it.
+        return f"dispatched ({delivery})"
     if status != RequestStatus.PENDING:
         return f"no longer pending ({status})"
     if alone:
@@ -219,3 +241,15 @@ def _drain_for_tests(timeout: float) -> bool:
                 return False
             state.idle.wait(remaining)
     return True
+
+
+def _stop_for_tests(timeout: float) -> bool:
+    """End the worker thread, if there is one. False if it was still alive after ``timeout``."""
+    state = _state
+    with state.start_lock:
+        worker = state.worker
+        if worker is None or not worker.is_alive():
+            return True
+        state.queue.put(None)
+    worker.join(timeout)
+    return not worker.is_alive()

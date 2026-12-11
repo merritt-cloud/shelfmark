@@ -3486,13 +3486,19 @@ class TestDownloadOnRequest:
         from tests.core.fakes import FakeConfig
 
         calls: list[dict] = []
+        entered = threading.Event()
+        finished = threading.Event()
         release = threading.Event()
         release.set()
 
         def fake_pass(user_db, **kwargs):
+            entered.set()
             calls.append({"kwargs": kwargs, "thread": threading.get_ident()})
-            assert release.wait(self._WAIT)
-            return {"queued": 0, "no_match": 1, "skipped": 0, "error": 0}
+            try:
+                assert release.wait(self._WAIT)
+                return {"queued": 0, "no_match": 1, "skipped": 0, "error": 0}
+            finally:
+                finished.set()
 
         monkeypatch.setattr(request_auto_download, "_state", request_auto_download._State())
         monkeypatch.setattr(
@@ -3513,10 +3519,17 @@ class TestDownloadOnRequest:
         def settings(**values):
             monkeypatch.setattr(request_auto_download, "app_config", FakeConfig(**values))
 
-        state = {"calls": calls, "release": release, "settings": settings}
+        state = {
+            "calls": calls,
+            "entered": entered,
+            "finished": finished,
+            "release": release,
+            "settings": settings,
+        }
         yield request_auto_download, state
         release.set()
         request_auto_download._drain_for_tests(self._WAIT)
+        assert request_auto_download._stop_for_tests(self._WAIT)
 
     @staticmethod
     def _book(title: str, provider_id: str) -> dict:
@@ -3611,13 +3624,16 @@ class TestDownloadOnRequest:
             main_module, client, "/api/requests", self._book("Slow Book", "hc-wait-1")
         )
 
-        # The pass is still blocked, yet the request came back exactly as it does without it.
-        assert not state["release"].is_set()
+        # The request came back exactly as it does without the setting...
         assert resp.status_code == baseline.status_code == 201
         assert set(resp.json) == set(baseline.json)
         assert resp.json["status"] == "pending"
+        # ...while its search had started and was still running.
+        assert state["entered"].wait(self._WAIT)
+        assert not state["finished"].is_set()
 
         state["release"].set()
+        assert state["finished"].wait(self._WAIT)
         assert module._drain_for_tests(self._WAIT)
         assert [call["kwargs"]["only_request_ids"] for call in state["calls"]] == [
             frozenset({resp.json["id"]})

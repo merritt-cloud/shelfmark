@@ -34,6 +34,7 @@ class _Pass:
         self.release = threading.Event()
         self.release.set()
         self.raise_for: set[int] = set()
+        self.exception: type[BaseException] = RuntimeError
         self.result: dict[str, int] = {"queued": 0, "no_match": 0, "skipped": 0, "error": 0}
         self.on_call: Any = None
 
@@ -53,7 +54,7 @@ class _Pass:
             self.on_call(user_db, kwargs)
         if self.raise_for & set(kwargs["only_request_ids"]):
             msg = "search exploded"
-            raise RuntimeError(msg)
+            raise self.exception(msg)
         return dict(self.result)
 
     @property
@@ -97,8 +98,9 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, user_db: _FakeUserDB, queue_relea
         {"user_db": user_db, "queue_release": queue_release, "db_path": "/data/users.db"},
     )
     yield
-    # Let a worker this test started finish before the next test swaps the state out.
+    # Let a worker this test started finish, then end its thread, so none outlives its test.
     on_request._drain_for_tests(_WAIT)
+    assert on_request._stop_for_tests(_WAIT)
 
 
 def _pending(*ids: int) -> list[dict[str, Any]]:
@@ -249,6 +251,38 @@ def test_a_pass_that_raises_does_not_stop_the_worker(monkeypatch, fake_pass):
     assert "auto-download on request #1: error" in info
 
 
+class _Boxed(BaseException):
+    """Like gevent's Timeout or a GreenletExit the cycle thread boxed and handed back."""
+
+
+def test_a_pass_that_raises_a_base_exception_does_not_stop_the_worker(monkeypatch, fake_pass):
+    errors = capture_log(monkeypatch, on_request.logger, "exception")
+    fake_pass.raise_for = {1}
+    fake_pass.exception = _Boxed
+
+    on_request.notify_requests_created(_pending(1))
+    assert on_request._drain_for_tests(_WAIT)
+    worker = on_request._state.worker
+    on_request.notify_requests_created(_pending(2))
+    assert on_request._drain_for_tests(_WAIT)
+
+    assert fake_pass.id_sets == [frozenset({1}), frozenset({2})]
+    assert on_request._state.worker is worker  # the same thread, not a restarted one
+    assert any("#1" in line for line in errors)
+
+
+def test_stopping_the_worker_for_tests_ends_its_thread(fake_pass):
+    on_request.notify_requests_created(_pending(1))
+    assert on_request._drain_for_tests(_WAIT)
+    worker = on_request._state.worker
+    assert worker is not None
+
+    assert on_request._stop_for_tests(_WAIT)
+
+    assert not worker.is_alive()
+    assert on_request._stop_for_tests(_WAIT)  # nothing left to stop is fine too
+
+
 def test_each_request_gets_one_info_line_with_its_outcome(monkeypatch, fake_pass, user_db):
     info = capture_log(monkeypatch, on_request.logger, "info")
     user_db.rows[1] = {"id": 1, "status": "pending", "delivery_state": "none", "book_data": {}}
@@ -267,7 +301,7 @@ def test_each_request_gets_one_info_line_with_its_outcome(monkeypatch, fake_pass
 
     lines = [line for line in info if line.startswith("auto-download on request #")]
     assert sorted(lines) == [
-        "auto-download on request #1: queued",
+        "auto-download on request #1: dispatched (queued)",
         "auto-download on request #2: no match yet",
         "auto-download on request #3: not eligible",
     ]
