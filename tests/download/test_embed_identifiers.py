@@ -1234,6 +1234,27 @@ def test_an_epub_outside_the_workspace_is_copied_and_the_original_is_never_touch
     ]
 
 
+def test_removing_the_created_paths_removes_only_those_and_never_raises(tmp_path, module_log):
+    from shelfmark.download.postprocess.embed_identifiers import EmbedOutcome
+
+    created = tmp_path / "embed_1"
+    (created / "0").mkdir(parents=True)
+    copy = created / "0" / "book.epub"
+    copy.write_bytes(b"copy")
+    copy.chmod(0o444)
+    neighbour = tmp_path / "client.epub"
+    neighbour.write_bytes(b"client")
+
+    outcome = EmbedOutcome(files=[copy], cleanup_paths=[created, tmp_path / "already-gone"])
+    outcome.remove_created_paths()
+
+    assert not created.exists()
+    assert neighbour.read_bytes() == b"client"
+    assert any("already-gone" in m for m in messages(module_log, logging.WARNING))
+    EmbedOutcome(files=[neighbour]).remove_created_paths()
+    assert neighbour.exists()
+
+
 def test_a_file_inside_the_workspace_that_is_the_download_clients_path_is_not_owned(workspace):
     client_dir = workspace / "client"
     client_dir.mkdir()

@@ -24,6 +24,7 @@ import codecs
 import os
 import re
 import shutil
+import stat
 import struct
 import tempfile
 import zipfile
@@ -108,6 +109,24 @@ class EmbedOutcome:
     cleanup_paths: list[Path] = field(default_factory=list)
     # True when a file the download client owns was replaced by Shelfmark's copy.
     substituted: bool = False
+
+    def remove_created_paths(self) -> None:
+        """Remove the directories this step created, and nothing else. Never raises."""
+        for path in self.cleanup_paths:
+            _remove_tree(path)
+
+
+def _make_writable_and_retry(function: Any, path: str, _error: BaseException) -> None:
+    # A copy keeps the client file's mode; on Windows a read-only file cannot be deleted.
+    Path(path).chmod(stat.S_IREAD | stat.S_IWRITE)
+    function(path)
+
+
+def _remove_tree(path: Path) -> None:
+    try:
+        shutil.rmtree(path, onexc=_make_writable_and_retry)
+    except Exception as exc:  # noqa: BLE001 - cleanup must never fail the download
+        logger.warning("Could not remove %s: %s", path, exc)
 
 
 # --- the request ---------------------------------------------------------------------
@@ -814,6 +833,6 @@ def embed_request_identifiers(
             logger.info("embedded hardcover-id %s in %s", ids.hardcover_id, path.name)
 
     if staging_root is not None and not substituted:
-        shutil.rmtree(staging_root, ignore_errors=True)
+        _remove_tree(staging_root)
         cleanup = []
     return EmbedOutcome(files=result, cleanup_paths=cleanup, substituted=substituted)

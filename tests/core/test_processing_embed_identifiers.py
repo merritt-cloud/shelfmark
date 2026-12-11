@@ -79,7 +79,16 @@ REQUEST = {
 }
 
 
-def _process(input_path: Path, task: DownloadTask, tmp_dir: Path, config, request=REQUEST):
+def _process(
+    input_path: Path,
+    task: DownloadTask,
+    tmp_dir: Path,
+    config,
+    request=REQUEST,
+    *,
+    cancel_flag: Event | None = None,
+    custom_script: str | None = None,
+):
     from shelfmark.download.postprocess.router import post_process_download
 
     statuses: list[tuple[str, str | None]] = []
@@ -92,11 +101,11 @@ def _process(input_path: Path, task: DownloadTask, tmp_dir: Path, config, reques
         ),
     ):
         mock_config.get = config
-        mock_config.CUSTOM_SCRIPT = None
+        mock_config.CUSTOM_SCRIPT = custom_script
         result = post_process_download(
             input_path,
             task,
-            Event(),
+            cancel_flag or Event(),
             lambda status, message: statuses.append((status, message)),
             preserve_source_on_failure=True,
         )
@@ -260,32 +269,118 @@ def test_a_multi_format_torrent_in_organize_mode_is_delivered_unchanged(dirs):
     assert book.read_bytes() == book_bytes
 
 
-def test_a_failed_transfer_removes_the_copy_and_keeps_the_client_file(dirs):
+def _torrent(dirs, task_id: str) -> tuple[Path, bytes, DownloadTask]:
     original = _build_epub(dirs["client"] / "Stormlight.epub")
-    original_bytes = original.read_bytes()
     task = _task(
-        task_id="torrent-fail",
+        task_id=task_id,
         source="prowlarr",
         search_mode=SearchMode.UNIVERSAL,
         original_download_path=str(original),
     )
-    transferred: list[list[Path]] = []
+    return original, original.read_bytes(), task
 
-    def _failing_transfer(files, **_kwargs):
-        transferred.append(list(files))
-        return [], "disk full", {"hardlink": 0, "copy": 0, "move": 0}
 
-    with patch(
-        "shelfmark.download.postprocess.pipeline.transfer_book_files",
-        side_effect=_failing_transfer,
-    ):
-        result, statuses = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+@pytest.fixture
+def transferred():
+    """Record what the real transfer code is handed, without replacing it."""
+    from shelfmark.download.postprocess.transfer import transfer_book_files
 
-    assert result is None
-    assert statuses[-1] == ("error", "disk full")
+    calls: list[list[Path]] = []
+
+    def _spy(files, **kwargs):
+        calls.append(list(files))
+        return transfer_book_files(files, **kwargs)
+
+    with patch("shelfmark.download.postprocess.pipeline.transfer_book_files", _spy):
+        yield calls
+
+
+def _assert_copy_removed(dirs, transferred, original: Path, original_bytes: bytes) -> None:
     [[copy]] = transferred
     assert copy != original
     assert dirs["tmp"] in copy.parents
     assert not copy.exists()
     assert list(dirs["tmp"].iterdir()) == []
     assert original.read_bytes() == original_bytes
+
+
+def test_the_copy_is_removed_when_the_transfer_returns_an_error(dirs, transferred):
+    original, original_bytes, task = _torrent(dirs, "torrent-error")
+
+    # The real transfer reports "No book files found" when nothing is left to deliver.
+    with patch("shelfmark.download.postprocess.transfer.drop_ignored_files", return_value=[]):
+        result, statuses = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is None
+    assert statuses[-1] == ("error", "No book files found")
+    _assert_copy_removed(dirs, transferred, original, original_bytes)
+
+
+def test_the_copy_is_removed_when_the_transfer_raises(dirs, transferred):
+    original, original_bytes, task = _torrent(dirs, "torrent-raise")
+
+    with (
+        patch(
+            "shelfmark.download.postprocess.transfer.atomic_copy",
+            side_effect=OSError("disk full"),
+        ),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    _assert_copy_removed(dirs, transferred, original, original_bytes)
+
+
+def test_the_copy_is_removed_when_the_custom_script_fails(dirs, transferred, tmp_path):
+    original, original_bytes, task = _torrent(dirs, "torrent-script")
+
+    result, _ = _process(
+        original,
+        task,
+        dirs["tmp"],
+        _config(dirs["ingest"]),
+        custom_script=str(tmp_path / "missing-script.sh"),
+    )
+
+    assert result is None
+    _assert_copy_removed(dirs, transferred, original, original_bytes)
+
+
+def test_the_copy_is_removed_on_cancel(dirs):
+    from shelfmark.download.postprocess import embed_identifiers
+
+    original, original_bytes, task = _torrent(dirs, "torrent-cancel")
+    cancel = Event()
+    written: list[Path] = []
+    real_embed = embed_identifiers.embed_identifiers_in_epub
+
+    def _embed_then_cancel(source, target, **kwargs):
+        written.append(target)
+        changed = real_embed(source, target, **kwargs)
+        cancel.set()
+        return changed
+
+    with patch.object(embed_identifiers, "embed_identifiers_in_epub", _embed_then_cancel):
+        result, _ = _process(
+            original, task, dirs["tmp"], _config(dirs["ingest"]), cancel_flag=cancel
+        )
+
+    assert result is None
+    assert list(dirs["ingest"].iterdir()) == []
+    _assert_copy_removed(dirs, [written], original, original_bytes)
+
+
+def test_the_copy_of_a_read_only_client_file_is_still_removed(dirs, transferred):
+    original, original_bytes, task = _torrent(dirs, "torrent-readonly")
+    original.chmod(0o444)
+    result = None
+    try:
+        result, _ = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+        assert result is not None
+        assert HARDCOVER_LINE in _opf(Path(result))
+        _assert_copy_removed(dirs, transferred, original, original_bytes)
+    finally:
+        original.chmod(0o644)
+        if result:
+            Path(result).chmod(0o644)
