@@ -24,6 +24,22 @@ def test_everything_is_off_by_default():
     assert fields["AUTO_DOWNLOAD_ENABLED"].default is False
 
 
+def test_the_setting_is_off_by_default_and_sits_under_automatic_downloads():
+    tab = settings_registry.get_settings_tab("hardcover_sync")
+    assert tab is not None
+    keys = [getattr(field, "key", None) for field in tab.fields]
+    field = _field_map()["AUTO_DOWNLOAD_ON_REQUEST"]
+
+    assert keys.index("AUTO_DOWNLOAD_ON_REQUEST") == keys.index("AUTO_DOWNLOAD_ENABLED") + 1
+    assert field.default is False
+    assert field.env_supported is True
+    assert field.label == "Download requests as they come in"
+    assert field.description == (
+        "Try a new request straight away instead of waiting for the next sync interval. "
+        "Needs automatic downloads to be on."
+    )
+
+
 def test_schedule_and_content_type_defaults():
     fields = _field_map()
 

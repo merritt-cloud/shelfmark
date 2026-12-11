@@ -3469,3 +3469,242 @@ class TestDownloadPolicyGuardsExtended:
                         )
 
         assert resp.status_code == 200
+
+
+class TestDownloadOnRequest:
+    """A new request's automatic-download attempt starts as soon as the request is filed."""
+
+    _WAIT = 5.0
+
+    @pytest.fixture
+    def on_request(self, main_module, monkeypatch):
+        """A fresh worker, a free scheduler lock and a recording stand-in for the pass."""
+        import threading
+
+        from shelfmark.core import hardcover_scheduler as scheduler
+        from shelfmark.core import request_auto_download
+        from tests.core.fakes import FakeConfig
+
+        calls: list[dict] = []
+        release = threading.Event()
+        release.set()
+
+        def fake_pass(user_db, **kwargs):
+            calls.append({"kwargs": kwargs, "thread": threading.get_ident()})
+            assert release.wait(self._WAIT)
+            return {"queued": 0, "no_match": 1, "skipped": 0, "error": 0}
+
+        monkeypatch.setattr(request_auto_download, "_state", request_auto_download._State())
+        monkeypatch.setattr(
+            request_auto_download,
+            "app_config",
+            FakeConfig(AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_ON_REQUEST=True),
+        )
+        monkeypatch.setattr(scheduler, "_run_lock", threading.Lock())
+        monkeypatch.setattr(scheduler, "_abandoned", [])
+        monkeypatch.setattr(scheduler, "app_config", FakeConfig())
+        monkeypatch.setattr(
+            scheduler,
+            "_ctx",
+            {"user_db": main_module.user_db, "queue_release": object(), "db_path": None},
+        )
+        monkeypatch.setattr("shelfmark.core.auto_download.auto_download_pending", fake_pass)
+
+        def settings(**values):
+            monkeypatch.setattr(request_auto_download, "app_config", FakeConfig(**values))
+
+        state = {"calls": calls, "release": release, "settings": settings}
+        yield request_auto_download, state
+        release.set()
+        request_auto_download._drain_for_tests(self._WAIT)
+
+    @staticmethod
+    def _book(title: str, provider_id: str) -> dict:
+        return {
+            "book_data": {
+                "title": title,
+                "author": "Shelfmark",
+                "content_type": "ebook",
+                "provider": "hardcover",
+                "provider_id": provider_id,
+            },
+            "context": {"source": "*", "content_type": "ebook", "request_level": "book"},
+        }
+
+    def _post(self, main_module, client, path, payload, *, policy=None):
+        policy = policy or _policy(default_ebook="request_book")
+        with patch.object(main_module, "get_auth_mode", return_value="builtin"):
+            with patch.object(
+                main_module, "load_users_request_policy_settings", return_value=policy
+            ):
+                with patch(
+                    "shelfmark.core.request_routes.load_users_request_policy_settings",
+                    return_value=policy,
+                ):
+                    with patch.object(
+                        main_module.backend, "queue_release", return_value=(True, None)
+                    ):
+                        return client.post(path, json=payload)
+
+    def _sign_in_reader(self, main_module, client) -> dict:
+        user = _create_user(main_module, prefix="reader")
+        _set_session(client, user_id=user["username"], db_user_id=user["id"], is_admin=False)
+        return user
+
+    def test_with_the_setting_off_creating_a_request_attempts_nothing(
+        self, main_module, client, on_request
+    ):
+        module, state = on_request
+        state["settings"](AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_ON_REQUEST=False)
+        self._sign_in_reader(main_module, client)
+
+        resp = self._post(main_module, client, "/api/requests", self._book("Off Book", "hc-off-1"))
+
+        assert resp.status_code == 201
+        assert module._drain_for_tests(self._WAIT)
+        assert module._state.worker is None
+        assert state["calls"] == []
+
+    def test_with_automatic_downloads_off_creating_a_request_attempts_nothing(
+        self, main_module, client, on_request
+    ):
+        module, state = on_request
+        state["settings"](AUTO_DOWNLOAD_ENABLED=False, AUTO_DOWNLOAD_ON_REQUEST=True)
+        self._sign_in_reader(main_module, client)
+
+        resp = self._post(
+            main_module, client, "/api/requests", self._book("No Auto Book", "hc-off-2")
+        )
+
+        assert resp.status_code == 201
+        assert module._drain_for_tests(self._WAIT)
+        assert state["calls"] == []
+
+    def test_a_new_request_is_tried_at_once_on_another_thread(
+        self, main_module, client, on_request
+    ):
+        import threading
+
+        module, state = on_request
+        self._sign_in_reader(main_module, client)
+
+        resp = self._post(main_module, client, "/api/requests", self._book("Now Book", "hc-now-1"))
+
+        assert resp.status_code == 201
+        assert module._drain_for_tests(self._WAIT)
+        assert [call["kwargs"]["only_request_ids"] for call in state["calls"]] == [
+            frozenset({resp.json["id"]})
+        ]
+        assert state["calls"][0]["thread"] != threading.get_ident()
+
+    def test_the_response_does_not_wait_for_the_search(self, main_module, client, on_request):
+        module, state = on_request
+        self._sign_in_reader(main_module, client)
+        state["settings"](AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_ON_REQUEST=False)
+        baseline = self._post(
+            main_module, client, "/api/requests", self._book("Baseline Book", "hc-wait-0")
+        )
+        state["settings"](AUTO_DOWNLOAD_ENABLED=True, AUTO_DOWNLOAD_ON_REQUEST=True)
+        state["release"].clear()
+
+        resp = self._post(
+            main_module, client, "/api/requests", self._book("Slow Book", "hc-wait-1")
+        )
+
+        # The pass is still blocked, yet the request came back exactly as it does without it.
+        assert not state["release"].is_set()
+        assert resp.status_code == baseline.status_code == 201
+        assert set(resp.json) == set(baseline.json)
+        assert resp.json["status"] == "pending"
+
+        state["release"].set()
+        assert module._drain_for_tests(self._WAIT)
+        assert [call["kwargs"]["only_request_ids"] for call in state["calls"]] == [
+            frozenset({resp.json["id"]})
+        ]
+
+    def test_a_batch_of_three_is_tried_in_one_pass(self, main_module, client, on_request):
+        module, state = on_request
+        self._sign_in_reader(main_module, client)
+        payload = {"requests": [self._book(f"Batch Book {n}", f"hc-batch-{n}") for n in range(3)]}
+
+        resp = self._post(main_module, client, "/api/requests/batch", payload)
+
+        assert resp.status_code == 201
+        assert module._drain_for_tests(self._WAIT)
+        assert [call["kwargs"]["only_request_ids"] for call in state["calls"]] == [
+            frozenset(row["id"] for row in resp.json)
+        ]
+        assert len(state["calls"][0]["kwargs"]["only_request_ids"]) == 3
+
+    def test_a_request_filed_on_a_readers_behalf_is_tried_at_once(
+        self, main_module, client, on_request
+    ):
+        module, state = on_request
+        admin = _create_user(main_module, prefix="admin", role="admin")
+        reader = _create_user(main_module, prefix="reader")
+        _set_session(client, user_id=admin["username"], db_user_id=admin["id"], is_admin=True)
+        payload = {**self._book("Behalf Book", "hc-behalf-1"), "on_behalf_of_user_id": reader["id"]}
+
+        resp = self._post(main_module, client, "/api/requests", payload)
+
+        assert resp.status_code == 201
+        assert resp.json["user_id"] == reader["id"]
+        assert module._drain_for_tests(self._WAIT)
+        assert [call["kwargs"]["only_request_ids"] for call in state["calls"]] == [
+            frozenset({resp.json["id"]})
+        ]
+
+    def test_a_direct_download_is_not_tried_again(self, main_module, client, on_request):
+        module, state = on_request
+        self._sign_in_reader(main_module, client)
+        payload = {
+            "book_data": {
+                "title": "Direct Book",
+                "author": "Shelfmark",
+                "content_type": "ebook",
+                "provider": "hardcover",
+                "provider_id": "hc-direct-1",
+            },
+            "context": {"source": "prowlarr", "content_type": "ebook", "request_level": "release"},
+            "release_data": {
+                "source": "prowlarr",
+                "source_id": "direct-release-1",
+                "title": "Direct Book.epub",
+            },
+        }
+
+        resp = self._post(
+            main_module,
+            client,
+            "/api/requests",
+            payload,
+            policy=_policy(default_ebook="download"),
+        )
+
+        assert resp.status_code == 200
+        assert resp.json["kind"] == "download"
+        assert module._drain_for_tests(self._WAIT)
+        assert module._state.worker is None
+        assert state["calls"] == []
+
+    def test_a_failure_to_start_the_attempt_never_fails_the_request(
+        self, main_module, client, on_request, monkeypatch
+    ):
+        module, state = on_request
+        self._sign_in_reader(main_module, client)
+
+        def _boom(*_args, **_kwargs):
+            msg = "no threads left"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(module, "_ensure_worker", _boom)
+        monkeypatch.setattr(module.logger, "exception", lambda *_, **__: None)
+
+        resp = self._post(
+            main_module, client, "/api/requests", self._book("Boom Book", "hc-boom-1")
+        )
+
+        assert resp.status_code == 201
+        assert resp.json["status"] == "pending"
+        assert state["calls"] == []

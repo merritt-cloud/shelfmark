@@ -337,11 +337,40 @@ def _cycle_body(
     }
 
 
-def _run_cycle(deadline: SearchDeadline, box: dict[str, Any], **kwargs: Any) -> None:
+def _requests_body(
+    user_db: UserDB,
+    queue_release: Callable[..., tuple[bool, str | None]],
+    db_path: str | None,
+    *,
+    request_ids: frozenset[int],
+) -> dict[str, Any]:
+    """The auto-download pass alone, for ``request_ids``, and what became of each request."""
+    from shelfmark.core.auto_download import auto_download_pending
+
+    summary = auto_download_pending(
+        user_db, queue_release=queue_release, db_path=db_path, only_request_ids=request_ids
+    )
+    # Read back here, inside the pass, so the caller does not need a database of its own.
+    # A request that could not be read is left out rather than reported as gone.
+    requests: dict[int, dict[str, Any] | None] = {}
+    for request_id in sorted(request_ids):
+        try:
+            requests[request_id] = user_db.get_request(request_id)
+        except Exception:  # noqa: BLE001 - the pass already ran; only its report is short
+            logger.debug("auto-download: could not read request %s back", request_id)
+    return {"status": "ok", "auto_download": summary, "requests": requests}
+
+
+def _run_cycle(
+    deadline: SearchDeadline,
+    box: dict[str, Any],
+    body: Callable[..., dict[str, Any]] = _cycle_body,
+    **kwargs: Any,
+) -> None:
     """Worker-thread entry: run one cycle under its budget and leave the outcome in ``box``."""
     with _in_cycle(deadline):
         try:
-            box["result"] = _cycle_body(**kwargs)
+            box["result"] = body(**kwargs)
         except BaseException as exc:  # noqa: BLE001 - handed back to run_once, which re-raises
             box["error"] = exc
 
@@ -436,6 +465,70 @@ def trigger_async(*, force: bool = True, scope: SyncScope = "all") -> bool:
     )
     thread.start()
     return True
+
+
+def run_for_requests(
+    request_ids: frozenset[int], *, lock_timeout: float | None = None
+) -> dict[str, Any] | None:
+    """Run the auto-download pass for ``request_ids`` only, between cycles.
+
+    Used to try a request as soon as it is filed. Unlike ``run_once`` it waits for a
+    running cycle, up to ``lock_timeout`` seconds (the cycle's own timeout by default),
+    and returns None if the lock never came free. It runs nothing but the pass: no shelf
+    import, no tagging, no backoff override. The pass gets a cycle's budget and the same
+    give-up handling, so a hung source cannot keep ``_run_lock`` from the scheduler. It is
+    not a cycle, so it is not recorded in ``status()``.
+
+    Returns ``{"status": "ok", "auto_download": <pass summary>, "requests": {id: row}}``,
+    or ``{"status": ...}`` when it could not run (unconfigured, stuck, timeout).
+    """
+    timeout = _cycle_timeout()
+    if not _run_lock.acquire(timeout=timeout if lock_timeout is None else lock_timeout):
+        return None
+    try:
+        with _ctx_lock:
+            user_db = _ctx.get("user_db")
+            queue_release = _ctx.get("queue_release")
+            db_path = _ctx.get("db_path")
+        if user_db is None or queue_release is None:
+            return {"status": "unconfigured"}
+        if _live_abandoned_workers() >= _MAX_ABANDONED_WORKERS:
+            return {"status": "stuck", "abandoned_workers": len(_abandoned)}
+
+        deadline = SearchDeadline(timeout)
+        box: dict[str, Any] = {}
+        worker = threading.Thread(
+            target=_run_cycle,
+            args=(deadline, box, _requests_body),
+            kwargs={
+                "user_db": user_db,
+                "queue_release": queue_release,
+                "db_path": db_path,
+                "request_ids": request_ids,
+            },
+            daemon=True,
+            name="AutoDownloadOnRequestPass",
+        )
+        try:
+            deadline.start()
+            worker.start()
+            worker.join(timeout)
+            if worker.is_alive():
+                deadline.event.set()
+                logger.error(
+                    "auto-download on request: pass still running after %ds; giving up on it",
+                    int(timeout),
+                )
+                _abandoned.append(worker)
+                return {"status": "timeout", "timeout_seconds": int(timeout)}
+        finally:
+            deadline.cancel()
+
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+    finally:
+        _run_lock.release()
 
 
 def _quick_retry_interval_seconds() -> float:
