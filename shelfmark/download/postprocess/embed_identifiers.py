@@ -167,11 +167,16 @@ def request_identifiers(task: DownloadTask) -> RequestIdentifiers | None:
         request = _load_request(request_id)
     except Exception as exc:  # noqa: BLE001 - a lookup failure must never fail the download
         logger.warning(
-            "Task %s: could not read request %s to embed its ids: %s", task.task_id, request_id, exc
+            "Task %s: could not read request %s; its ids will not be written: %s",
+            task.task_id,
+            request_id,
+            exc,
         )
         return None
     if not request:
-        logger.warning("Task %s: request %s not found; not embedding ids", task.task_id, request_id)
+        logger.warning(
+            "Task %s: request %s not found; its ids will not be written", task.task_id, request_id
+        )
         return None
 
     book_data = request.get("book_data")

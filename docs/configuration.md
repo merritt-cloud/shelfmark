@@ -140,7 +140,7 @@ Turn on **Add the requested book's Hardcover id to the file name** (`TAG_REQUEST
 - Only books downloaded for a request of a Hardcover book are tagged. Audiobooks and the files of a multi-book pack are never tagged (one id would mislabel the other books). Several formats of one book are all tagged.
 - The tag goes on the file, after the name from your template (or, with None, after the original name); folders are not changed. The download client's own file is never renamed.
 - The tag is always the end of the name, before the extension: a name that is too long is shortened before the tag, and a name already taken in the destination gets its `_1` before the tag. A name that already carries the tag is not tagged twice; one carrying another id gets the request's id instead.
-- If the tag cannot be added, the file is delivered under its usual name, with a warning in the log. The download never fails because of this.
+- A file whose name cannot take the tag is delivered under its usual name. The download never fails because of this.
 
 ## Common Mistakes
 

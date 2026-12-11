@@ -241,6 +241,35 @@ def test_with_the_tag_on_and_the_embedding_off_the_epub_bytes_are_unchanged(dirs
     assert HARDCOVER_LINE not in _opf(Path(result))
 
 
+@pytest.mark.parametrize(
+    ("organization", "expected_name"),
+    [
+        ("rename", f"Brandon Sanderson - The Way of Kings{TAG}.epub"),
+        ("none", f"Stormlight.Archive.01{TAG}.epub"),
+    ],
+)
+def test_a_clients_epub_is_delivered_tagged_and_with_the_id_inside_while_the_original_is_untouched(
+    dirs, organization, expected_name
+):
+    original = _build_epub(dirs["client"] / "Stormlight.Archive.01.epub")
+    original_bytes = original.read_bytes()
+
+    result, _ = _process(
+        original,
+        _torrent_task(original),
+        dirs["tmp"],
+        _config(dirs["ingest"], organization=organization, embed=True, tag=True),
+    )
+
+    assert result is not None
+    # The name comes from the client's file, not from the staged copy's.
+    assert _delivered(dirs["ingest"]) == [expected_name]
+    assert HARDCOVER_LINE in _opf(Path(result))
+    assert original.name == "Stormlight.Archive.01.epub"
+    assert original.read_bytes() == original_bytes
+    assert list(dirs["tmp"].iterdir()) == []
+
+
 # --- organisation modes --------------------------------------------------------------
 
 
