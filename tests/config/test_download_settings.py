@@ -136,6 +136,29 @@ def test_download_settings_booklore_library_and_path_depend_on_library_destinati
     ]
 
 
+def test_download_settings_embed_request_identifiers_is_an_opt_in_folder_output_checkbox():
+    from shelfmark.config.settings import download_settings
+    from shelfmark.core.settings_registry import CheckboxField
+
+    fields = download_settings()
+    keys = [getattr(field, "key", None) for field in fields]
+    field = fields[keys.index("EMBED_REQUEST_IDENTIFIERS")]
+
+    assert isinstance(field, CheckboxField)
+    assert field.default is False
+    assert field.env_supported is True
+    assert field.get_env_var_name() == "EMBED_REQUEST_IDENTIFIERS"
+    assert field.label == "Write the requested book's ids into EPUB files"
+    assert field.description == (
+        "Adds the request's Hardcover id and ISBN to the EPUB's metadata, so a library that "
+        "imports it (Calibre, CWA) knows the exact book."
+    )
+    assert field.show_when == {"field": "BOOKS_OUTPUT_MODE", "value": "folder"}
+    # Books section, right after the last folder-output file handling setting.
+    assert keys.index("EMBED_REQUEST_IDENTIFIERS") == keys.index("HARDLINK_TORRENTS") + 1
+    assert keys.index("EMBED_REQUEST_IDENTIFIERS") < keys.index("booklore_heading")
+
+
 def test_download_settings_destination_test_buttons_exist():
     from shelfmark.config.settings import download_settings
 

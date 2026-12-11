@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import shelfmark.core.config as core_config
@@ -96,6 +96,7 @@ def process_folder_output(
     preserve_source_on_failure: bool = False,
 ) -> str | None:
     """Post-process download to the configured folder destination."""
+    from shelfmark.download.postprocess.embed_identifiers import embed_request_identifiers
     from shelfmark.download.postprocess.packs import drop_ignored_files
     from shelfmark.download.postprocess.pipeline import (
         CustomScriptContext,
@@ -135,6 +136,17 @@ def process_folder_output(
     if not prepared:
         return None
 
+    # Before the transfer: the library's watcher imports a file as soon as it appears.
+    embedded = embed_request_identifiers(
+        prepared.files, task, organization_mode=plan.organization_mode
+    )
+    if embedded.substituted:
+        prepared = replace(
+            prepared,
+            files=embedded.files,
+            cleanup_paths=[*prepared.cleanup_paths, *embedded.cleanup_paths],
+        )
+
     steps: list[Any] = []
     if prepared.output_plan.stage_action != STAGE_NONE:
         step_name = f"stage_{prepared.output_plan.stage_action}"
@@ -148,7 +160,13 @@ def process_folder_output(
     # Custom script is run post-transfer (see below).
 
     # If we staged into TMP_DIR, transfer from the staged path and disable hardlinking.
-    use_hardlink = plan.use_hardlink and prepared.output_plan.stage_action == STAGE_NONE
+    # The same goes for a client file replaced by a copy carrying the request's ids:
+    # linking that copy would not preserve anything.
+    use_hardlink = (
+        plan.use_hardlink
+        and prepared.output_plan.stage_action == STAGE_NONE
+        and not embedded.substituted
+    )
     source_path = (
         plan.hardlink_source if use_hardlink and plan.hardlink_source else prepared.working_path
     )
@@ -213,6 +231,10 @@ def process_folder_output(
     if error:
         logger.warning("Task %s: transfer failed: %s", task.task_id, error)
         status_callback("error", error)
+        # The source is kept for a retry; the copy with the ids is rebuilt then.
+        cleanup_output_staging(
+            prepared.output_plan, prepared.working_path, task, embedded.cleanup_paths
+        )
         return None
 
     logger.info(

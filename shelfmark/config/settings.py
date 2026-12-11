@@ -1299,6 +1299,19 @@ def download_settings() -> list[SettingsField]:
                 "value": "folder",
             },
         ),
+        CheckboxField(
+            key="EMBED_REQUEST_IDENTIFIERS",
+            label="Write the requested book's ids into EPUB files",
+            description=(
+                "Adds the request's Hardcover id and ISBN to the EPUB's metadata, so a library "
+                "that imports it (Calibre, CWA) knows the exact book."
+            ),
+            default=False,
+            show_when={
+                "field": "BOOKS_OUTPUT_MODE",
+                "value": "folder",
+            },
+        ),
         HeadingField(
             key="booklore_heading",
             title="Grimmory",

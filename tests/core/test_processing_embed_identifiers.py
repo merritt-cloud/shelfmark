@@ -1,0 +1,291 @@
+"""Folder output with EMBED_REQUEST_IDENTIFIERS, through the real staging and transfer code."""
+
+import os
+import zipfile
+from pathlib import Path
+from threading import Event
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from shelfmark.core.models import DownloadTask, SearchMode
+
+CONTAINER = """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>
+"""
+
+OPF = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>The Way of Kings</dc:title>
+    <dc:identifier id="BookId">urn:uuid:1</dc:identifier>
+  </metadata>
+  <manifest/>
+  <spine/>
+</package>
+"""
+
+HARDCOVER_LINE = b'<dc:identifier opf:scheme="hardcover-id">386446</dc:identifier>'
+
+
+def _build_epub(path: Path, opf: str = OPF) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip")
+        zf.writestr("META-INF/container.xml", CONTAINER, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
+    return path
+
+
+def _opf(path: Path) -> bytes:
+    with zipfile.ZipFile(path) as zf:
+        return zf.read("OEBPS/content.opf")
+
+
+def _config(
+    destination: Path, *, organization: str = "rename", hardlink: bool = False, enabled: bool = True
+):
+    values = {
+        "DESTINATION": str(destination),
+        "INGEST_DIR": str(destination),
+        "FILE_ORGANIZATION": organization,
+        "TEMPLATE_RENAME": "{Author} - {Title}",
+        "TEMPLATE_ORGANIZE": "{Author}/{Title}{ - PartNumber}",
+        "SUPPORTED_FORMATS": ["epub", "pdf"],
+        "HARDLINK_TORRENTS": hardlink,
+        "EMBED_REQUEST_IDENTIFIERS": enabled,
+    }
+    return MagicMock(side_effect=lambda key, default=None, **_kwargs: values.get(key, default))
+
+
+def _task(**overrides) -> DownloadTask:
+    values = {
+        "task_id": "embed-1",
+        "source": "direct_download",
+        "title": "The Way of Kings",
+        "author": "Brandon Sanderson",
+        "format": "epub",
+        "search_mode": SearchMode.DIRECT,
+        "request_id": 7,
+    }
+    values.update(overrides)
+    return DownloadTask(**values)
+
+
+REQUEST = {
+    "id": 7,
+    "book_data": {"provider": "hardcover", "provider_id": "386446", "isbn_13": "9780765326355"},
+}
+
+
+def _process(input_path: Path, task: DownloadTask, tmp_dir: Path, config, request=REQUEST):
+    from shelfmark.download.postprocess.router import post_process_download
+
+    statuses: list[tuple[str, str | None]] = []
+    with (
+        patch("shelfmark.core.config.config") as mock_config,
+        patch("shelfmark.config.env.TMP_DIR", tmp_dir),
+        patch(
+            "shelfmark.download.postprocess.embed_identifiers._load_request",
+            MagicMock(return_value=request),
+        ),
+    ):
+        mock_config.get = config
+        mock_config.CUSTOM_SCRIPT = None
+        result = post_process_download(
+            input_path,
+            task,
+            Event(),
+            lambda status, message: statuses.append((status, message)),
+            preserve_source_on_failure=True,
+        )
+    return result, statuses
+
+
+@pytest.fixture
+def dirs(tmp_path):
+    paths = {name: tmp_path / name for name in ("tmp", "client", "ingest")}
+    for path in paths.values():
+        path.mkdir()
+    return paths
+
+
+def test_a_direct_download_lands_in_the_destination_with_the_id_and_the_expected_name(dirs):
+    temp_file = _build_epub(dirs["tmp"] / "abc123.epub")
+
+    result, statuses = _process(temp_file, _task(), dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    final = Path(result)
+    assert final.parent == dirs["ingest"]
+    assert final.name == "Brandon Sanderson - The Way of Kings.epub"
+    assert HARDCOVER_LINE in _opf(final)
+    assert b'opf:scheme="ISBN">9780765326355<' in _opf(final)
+    assert statuses[-1] == ("complete", "Complete")
+    assert list(dirs["tmp"].iterdir()) == []
+
+
+@pytest.mark.parametrize("hardlink", [False, True], ids=["copy", "hardlink"])
+def test_a_torrent_file_is_never_modified_and_the_temporary_copy_is_cleaned_up(dirs, hardlink):
+    original = _build_epub(dirs["client"] / "Stormlight.Archive.01.epub")
+    original_bytes = original.read_bytes()
+    original_stat = original.stat()
+    task = _task(
+        task_id="torrent-embed",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(original),
+    )
+
+    result, statuses = _process(
+        original, task, dirs["tmp"], _config(dirs["ingest"], hardlink=hardlink)
+    )
+
+    assert result is not None
+    # The copy carrying the ids is copied, never hardlinked.
+    assert ("resolving", "Copying file") in statuses
+    final = Path(result)
+    assert final.name == "Brandon Sanderson - The Way of Kings.epub"
+    assert HARDCOVER_LINE in _opf(final)
+    assert original.read_bytes() == original_bytes
+    assert original.stat().st_mtime_ns == original_stat.st_mtime_ns
+    assert os.stat(final).st_ino != os.stat(original).st_ino
+    assert original.stat().st_nlink == 1
+    assert list(dirs["tmp"].iterdir()) == []
+
+
+def test_a_usenet_clients_file_is_never_modified(dirs):
+    original = _build_epub(dirs["client"] / "Some.Release.epub")
+    original_bytes = original.read_bytes()
+    task = _task(task_id="usenet-embed", source="prowlarr", search_mode=SearchMode.UNIVERSAL)
+
+    result, _ = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    assert HARDCOVER_LINE in _opf(Path(result))
+    assert original.read_bytes() == original_bytes
+    assert list(dirs["tmp"].iterdir()) == []
+
+
+def test_with_the_setting_off_the_destination_file_is_the_source_and_nothing_is_copied(dirs):
+    original = _build_epub(dirs["client"] / "Stormlight.epub")
+    original_bytes = original.read_bytes()
+    task = _task(
+        task_id="torrent-off",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(original),
+    )
+
+    with (
+        patch(
+            "shelfmark.download.postprocess.embed_identifiers.embed_identifiers_in_epub",
+            side_effect=AssertionError("must not be called"),
+        ),
+        patch(
+            "shelfmark.download.postprocess.embed_identifiers.build_staging_dir",
+            side_effect=AssertionError("must not be called"),
+        ),
+    ):
+        result, _ = _process(original, task, dirs["tmp"], _config(dirs["ingest"], enabled=False))
+
+    assert result is not None
+    assert Path(result).read_bytes() == original_bytes
+    assert original.read_bytes() == original_bytes
+    assert list(dirs["tmp"].iterdir()) == []
+
+
+def test_a_corrupt_epub_is_still_delivered_unchanged(dirs):
+    temp_file = dirs["tmp"] / "abc123.epub"
+    temp_file.write_bytes(b"PK\x03\x04 broken")
+
+    result, statuses = _process(temp_file, _task(), dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    assert Path(result).read_bytes() == b"PK\x03\x04 broken"
+    assert statuses[-1] == ("complete", "Complete")
+
+
+def test_a_multi_format_torrent_in_rename_mode_keeps_its_names_and_gets_the_id(dirs):
+    release = dirs["client"] / "Release"
+    release.mkdir()
+    book = _build_epub(release / "Book.epub")
+    pdf = release / "Book.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    book_bytes = book.read_bytes()
+    task = _task(
+        task_id="torrent-multi",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(release),
+    )
+
+    result, _ = _process(release, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    assert sorted(p.name for p in dirs["ingest"].iterdir()) == ["Book.epub", "Book.pdf"]
+    assert HARDCOVER_LINE in _opf(dirs["ingest"] / "Book.epub")
+    assert book.read_bytes() == book_bytes
+    assert pdf.exists()
+    assert list(dirs["tmp"].iterdir()) == []
+
+
+def test_a_multi_format_torrent_in_organize_mode_is_delivered_unchanged(dirs):
+    release = dirs["client"] / "Release"
+    release.mkdir()
+    book = _build_epub(release / "Book.epub")
+    (release / "Book.pdf").write_bytes(b"%PDF-1.4")
+    book_bytes = book.read_bytes()
+    task = _task(
+        task_id="torrent-organize",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(release),
+    )
+
+    result, _ = _process(
+        release, task, dirs["tmp"], _config(dirs["ingest"], organization="organize")
+    )
+
+    assert result is not None
+    delivered = sorted(
+        p.relative_to(dirs["ingest"]).as_posix() for p in dirs["ingest"].rglob("*.*")
+    )
+    assert delivered == [
+        "Brandon Sanderson/The Way of Kings - 01.epub",
+        "Brandon Sanderson/The Way of Kings - 02.pdf",
+    ]
+    assert (dirs["ingest"] / delivered[0]).read_bytes() == book_bytes
+    assert book.read_bytes() == book_bytes
+
+
+def test_a_failed_transfer_removes_the_copy_and_keeps_the_client_file(dirs):
+    original = _build_epub(dirs["client"] / "Stormlight.epub")
+    original_bytes = original.read_bytes()
+    task = _task(
+        task_id="torrent-fail",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(original),
+    )
+    transferred: list[list[Path]] = []
+
+    def _failing_transfer(files, **_kwargs):
+        transferred.append(list(files))
+        return [], "disk full", {"hardlink": 0, "copy": 0, "move": 0}
+
+    with patch(
+        "shelfmark.download.postprocess.pipeline.transfer_book_files",
+        side_effect=_failing_transfer,
+    ):
+        result, statuses = _process(original, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is None
+    assert statuses[-1] == ("error", "disk full")
+    [[copy]] = transferred
+    assert copy != original
+    assert dirs["tmp"] in copy.parents
+    assert not copy.exists()
+    assert list(dirs["tmp"].iterdir()) == []
+    assert original.read_bytes() == original_bytes
