@@ -132,6 +132,16 @@ Turn on **Write the requested book's ids into EPUB files** (`EMBED_REQUEST_IDENT
 - When the file belongs to a download client, only a single-file download, or a multi-file download filed with Rename Only or None, gets the ids. A multi-file download filed with Rename and Organize, or a multi-book pack, is delivered unchanged, because a copy would change how it is named.
 - An EPUB that cannot be read safely is delivered unchanged, with a warning in the log. The download never fails because of this step.
 
+### Add the Requested Book's Hardcover Id to the File Name
+
+Turn on **Add the requested book's Hardcover id to the file name** (`TAG_REQUEST_ID_IN_FILENAME`, folder output only) to end the delivered file's name with the request's Hardcover id, for every format, for example `Saga, Volume 1 - Brian K. Vaughan [hardcover-id 427798].cbz`. It is meant for a library that reads the id from the name and removes the tag on import (Calibre-Web-Automated with the matching patch). Any other library keeps the tag in the name, where it can end up in the book's title.
+
+- It is independent of writing the ids into EPUB files; either can be on without the other. With both on, an EPUB gets the id in its metadata and in its name.
+- Only books downloaded for a request of a Hardcover book are tagged. Audiobooks and the files of a multi-book pack are never tagged (one id would mislabel the other books). Several formats of one book are all tagged.
+- The tag goes on the file, after the name from your template (or, with None, after the original name); folders are not changed. The download client's own file is never renamed.
+- The tag is always the end of the name, before the extension: a name that is too long is shortened before the tag, and a name already taken in the destination gets its `_1` before the tag. A name that already carries the tag is not tagged twice; one carrying another id gets the request's id instead.
+- If the tag cannot be added, the file is delivered under its usual name, with a warning in the log. The download never fails because of this.
+
 ## Common Mistakes
 
 - "Download failed - file not found": Path mismatch between Shelfmark and the download client. Ensure container paths match or use Remote Path Mappings.

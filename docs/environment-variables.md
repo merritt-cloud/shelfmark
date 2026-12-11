@@ -622,6 +622,7 @@ Audiobooks only. AudiobookBay lists it for most releases. In Prowlarr results it
 | `TEMPLATE_ORGANIZE` | Use / to create folders. Variables: {Author}, {FirstAuthor} (first of several authors), {AuthorSort} (first author, surname first), {Title}, {Year}, {Language}, {User}, {OriginalName} (source filename without extension). Universal adds: {Series}, {SeriesPosition}, {Subtitle}, {PrimaryTitle}. Use arbitrary prefix/suffix: {Vol. SeriesPosition - } outputs 'Vol. 2 - ' when set, nothing when empty. | string | `{Author}/{Title} ({Year})` |
 | `HARDLINK_TORRENTS` | Create hardlinks instead of copying. Preserves seeding but archives won't be extracted. Don't use if destination is a library ingest folder. | boolean | `false` |
 | `EMBED_REQUEST_IDENTIFIERS` | Adds the request's Hardcover id and ISBN to the EPUB's metadata, so a library that imports it (Calibre, CWA) knows the exact book. | boolean | `false` |
+| `TAG_REQUEST_ID_IN_FILENAME` | Ends the delivered file's name with [hardcover-id N] for a request that names a Hardcover book, whatever the format. Only turn this on when the library that imports the file removes the tag (Calibre-Web-Automated with the matching patch); otherwise it stays in the name and can end up in the title. | boolean | `false` |
 | `BOOKLORE_HOST` | Base URL of your Grimmory instance | string | _none_ |
 | `BOOKLORE_USERNAME` | Grimmory account username | string | _none_ |
 | `BOOKLORE_PASSWORD` | Grimmory account password | string (secret) | _none_ |
@@ -724,6 +725,15 @@ Create hardlinks instead of copying. Preserves seeding but archives won't be ext
 **Write the requested book's ids into EPUB files**
 
 Adds the request's Hardcover id and ISBN to the EPUB's metadata, so a library that imports it (Calibre, CWA) knows the exact book.
+
+- **Type:** boolean
+- **Default:** `false`
+
+#### `TAG_REQUEST_ID_IN_FILENAME`
+
+**Add the requested book's Hardcover id to the file name**
+
+Ends the delivered file's name with [hardcover-id N] for a request that names a Hardcover book, whatever the format. Only turn this on when the library that imports the file removes the tag (Calibre-Web-Automated with the matching patch); otherwise it stays in the name and can end up in the title.
 
 - **Type:** boolean
 - **Default:** `false`
