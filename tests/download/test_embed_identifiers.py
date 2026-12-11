@@ -321,7 +321,9 @@ def test_the_same_hardcover_id_is_not_duplicated_and_the_file_is_not_rewritten(
     assert not target.exists()
 
 
-def test_the_unique_identifier_element_is_never_touched_even_when_it_is_a_hardcover_id(tmp_path):
+def test_the_unique_identifier_element_is_never_touched_even_when_it_is_a_hardcover_id(
+    tmp_path, module_log
+):
     opf = opf_v2().replace(
         f'<dc:identifier id="BookId" opf:scheme="UUID">{UID}</dc:identifier>',
         '<dc:identifier id="BookId" opf:scheme="hardcover-id">999</dc:identifier>',
@@ -334,6 +336,10 @@ def test_the_unique_identifier_element_is_never_touched_even_when_it_is_a_hardco
     ids = identifiers(read_member(target, "OEBPS/content.opf"))
     assert ids[0] == ("hardcover-id", "999", "BookId")
     assert ids[-1] == ("hardcover-id", "12345", None)
+    # Calibre now sees two Hardcover ids, so say so.
+    [warning] = messages(module_log, logging.WARNING)
+    assert "999" in warning
+    assert "12345" in warning
 
 
 @pytest.mark.parametrize(
@@ -1019,11 +1025,44 @@ def test_request_identifiers_reads_the_request_from_the_user_database(tmp_path, 
     assert missing is None
 
 
+def test_reading_the_request_does_not_initialize_the_user_database(tmp_path, monkeypatch):
+    """A read needs no schema setup or migration checks: the app did that at startup."""
+    from shelfmark.core.user_db import UserDB
+    from shelfmark.download.postprocess.embed_identifiers import request_identifiers
+
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    user_db = UserDB(str(tmp_path / "users.db"))
+    user_db.initialize()
+    user = user_db.create_user(username="reader")
+    request = user_db.create_request(
+        user_id=user["id"],
+        content_type="ebook",
+        request_level="book",
+        policy_mode="request_book",
+        book_data={"title": "T", "author": "A", "provider": "hardcover", "provider_id": "7"},
+    )
+
+    with (
+        patch("shelfmark.core.config.config", _config()),
+        patch.object(UserDB, "initialize", side_effect=AssertionError("initialize called")),
+    ):
+        found = request_identifiers(_task(request_id=request["id"]))
+
+    assert found is not None
+    assert found.hardcover_id == "7"
+
+
 # --- the step called from the folder output ----------------------------------------
 
 
 def _run_step(
-    files: list[Path], task: DownloadTask, request=None, *, enabled: bool = True, tmp_dir: Path
+    files: list[Path],
+    task: DownloadTask,
+    request=None,
+    *,
+    enabled: bool = True,
+    tmp_dir: Path,
+    staging_dirs: list[Path] | None = None,
 ):
     from shelfmark.download.postprocess.embed_identifiers import embed_request_identifiers
 
@@ -1033,7 +1072,9 @@ def _run_step(
         patch(f"{MODULE}._load_request", MagicMock(return_value=request)),
         patch("shelfmark.config.env.TMP_DIR", tmp_dir),
     ):
-        return embed_request_identifiers(files, task, organization_mode="rename")
+        return embed_request_identifiers(
+            files, task, organization_mode="rename", staging_dirs=staging_dirs or []
+        )
 
 
 @pytest.fixture
@@ -1268,6 +1309,59 @@ def test_a_file_inside_the_workspace_that_is_the_download_clients_path_is_not_ow
     assert book.read_bytes() == original
     assert result.substituted is True
     assert result.files[0] != book
+
+
+@pytest.mark.parametrize("source", ["prowlarr", "newznab"])
+def test_a_usenet_tasks_file_inside_the_workspace_is_not_modified_in_place(workspace, source):
+    """A usenet client may write inside TMP_DIR, and usenet tasks set no original path."""
+    client_dir = workspace / "sabnzbd" / "complete"
+    client_dir.mkdir(parents=True)
+    book = build_epub(client_dir / "Some.Release.epub", opf_v2())
+    original = book.read_bytes()
+
+    result = _run_step([book], _task(source=source), tmp_dir=workspace)
+
+    assert book.read_bytes() == original
+    assert result.substituted is True
+    [copy] = result.files
+    assert copy != book
+    assert copy.name == book.name
+    assert b"hardcover-id" in read_member(copy, "OEBPS/content.opf")
+
+
+def test_a_download_client_file_extracted_into_the_tasks_staging_dir_is_rewritten_in_place(
+    tmp_path, workspace
+):
+    client_dir = tmp_path / "client"
+    client_dir.mkdir()
+    archive = client_dir / "Release.zip"
+    archive.write_bytes(b"the client's archive")
+    extract_dir = workspace / "extract_1234"
+    extract_dir.mkdir()
+    book = build_epub(extract_dir / "book.epub", opf_v2())
+    task = _task(source="prowlarr", original_download_path=str(archive))
+
+    result = _run_step([book], task, tmp_dir=workspace, staging_dirs=[extract_dir])
+
+    assert result.files == [book]
+    assert result.substituted is False
+    assert b"hardcover-id" in read_member(book, "OEBPS/content.opf")
+
+
+def test_a_download_client_file_in_the_workspace_but_outside_a_staging_dir_is_not_owned(
+    workspace,
+):
+    extract_dir = workspace / "extract_1234"
+    extract_dir.mkdir()
+    book = build_epub(workspace / "book.epub", opf_v2())
+    original = book.read_bytes()
+
+    result = _run_step(
+        [book], _task(source="prowlarr"), tmp_dir=workspace, staging_dirs=[extract_dir]
+    )
+
+    assert book.read_bytes() == original
+    assert result.substituted is True
 
 
 def test_a_hardlinked_file_inside_the_workspace_is_not_owned(tmp_path, workspace):

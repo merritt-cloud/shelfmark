@@ -138,7 +138,11 @@ def process_folder_output(
 
     # Before the transfer: the library's watcher imports a file as soon as it appears.
     embedded = embed_request_identifiers(
-        prepared.files, task, organization_mode=plan.organization_mode
+        prepared.files,
+        task,
+        organization_mode=plan.organization_mode,
+        # What prepare created for this task; the working path may be the client's own.
+        staging_dirs=[p for p in prepared.cleanup_paths if p != prepared.working_path],
     )
     if embedded.substituted:
         prepared = replace(prepared, files=embedded.files)

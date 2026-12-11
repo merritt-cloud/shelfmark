@@ -133,12 +133,11 @@ def _remove_tree(path: Path) -> None:
 
 
 def _load_request(request_id: int) -> dict[str, Any] | None:
-    """Read a request row the same way the download path reads users.db elsewhere."""
-    from shelfmark.core.user_db import UserDB
+    """Read a request row the way other download-side code reads users.db."""
+    from shelfmark.core.user_db import UserDB, get_users_db_path
 
-    user_db = UserDB(str(Path(os.environ.get("CONFIG_DIR", "/config")) / "users.db"))
-    user_db.initialize()
-    return user_db.get_request(request_id)
+    # A plain read: the app created and migrated the schema at startup.
+    return UserDB(get_users_db_path()).get_request(request_id)
 
 
 def normalize_isbn(value: object) -> str | None:
@@ -438,6 +437,12 @@ def add_identifiers_to_opf(data: bytes, *, hardcover_id: str, isbn: str | None) 
             continue
         if is_unique:
             # The package's own id is never changed; ours is added beside it.
+            logger.warning(
+                "The EPUB's unique identifier is Hardcover id %s; adding the request's %s "
+                "beside it, so Calibre will see both",
+                value,
+                hardcover_id,
+            )
             continue
         has_hardcover = True
         if element.self_closing:
@@ -718,25 +723,45 @@ def embed_identifiers_in_epub(
 # --- the step in the folder output ---------------------------------------------------
 
 
-def _is_shelfmark_copy(path: Path, task: DownloadTask) -> bool:
+def _from_download_client(task: DownloadTask) -> bool:
+    """Whether the task hands over a download client's own files (torrent, usenet, slskd)."""
+    if task.original_download_path or task.source == "prowlarr":
+        return True
+    # Imported in this order: the handler modules import base_handler themselves.
+    from shelfmark.release_sources import get_handler
+
+    try:
+        handler = get_handler(task.source)
+    except ValueError:
+        return True  # An unknown source is not known to be ours.
+    from shelfmark.download.clients.base_handler import ExternalClientHandler
+
+    return isinstance(handler, ExternalClientHandler)
+
+
+def _is_shelfmark_copy(path: Path, task: DownloadTask, staging_dirs: Sequence[Path]) -> bool:
     """Whether Shelfmark may rewrite this file in place.
 
     Only files in the managed workspace (TMP_DIR: direct downloads, extracted archives)
-    are Shelfmark's. A torrent's files that are still seeding, a usenet client's output
-    and hardlink sources live elsewhere; a file that is the client's path or is linked
-    from somewhere else is not ours even inside TMP_DIR.
+    can be Shelfmark's, and a file linked from somewhere else or under the client's path
+    never is. A download client's task delivers the client's own files and sets no
+    original path for usenet, while the client may still write inside TMP_DIR, so such
+    a file is Shelfmark's only inside a directory Shelfmark created for this task.
     """
     if path.is_symlink() or not is_managed_workspace_path(path):
         return False
-    if task.original_download_path:
-        try:
-            resolved = run_blocking_io(path.resolve)
-            original = run_blocking_io(Path(task.original_download_path).resolve)
-        except OSError:
-            return False
-        if resolved == original or original in resolved.parents:
-            return False
     try:
+        resolved = run_blocking_io(path.resolve)
+        if task.original_download_path:
+            original = run_blocking_io(Path(task.original_download_path).resolve)
+            if resolved == original or original in resolved.parents:
+                return False
+        if _from_download_client(task) and not any(
+            is_managed_workspace_path(directory)
+            and run_blocking_io(directory.resolve) in resolved.parents
+            for directory in staging_dirs
+        ):
+            return False
         return run_blocking_io(path.stat).st_nlink == 1
     except OSError:
         return False
@@ -770,14 +795,19 @@ def _rewrite_in_place(path: Path, ids: RequestIdentifiers) -> bool:
 
 
 def embed_request_identifiers(
-    files: Sequence[Path], task: DownloadTask, *, organization_mode: str
+    files: Sequence[Path],
+    task: DownloadTask,
+    *,
+    organization_mode: str,
+    staging_dirs: Sequence[Path] = (),
 ) -> EmbedOutcome:
     """Write the request's ids into each prepared EPUB before it is transferred.
 
     Never raises and never fails the download: a file that cannot be handled is handed
     over unchanged. Files Shelfmark owns are rewritten in place; for any other file a
     modified copy is made in the workspace and transferred instead, and its directory is
-    returned for cleanup.
+    returned for cleanup. ``staging_dirs`` are the directories Shelfmark created for this
+    task while preparing it (archive extraction).
     """
     unchanged = EmbedOutcome(files=list(files))
     try:
@@ -797,7 +827,7 @@ def embed_request_identifiers(
             logger.debug("Task %s: not embedding ids in %s (not an EPUB)", task.task_id, path.name)
             continue
         try:
-            if _is_shelfmark_copy(path, task):
+            if _is_shelfmark_copy(path, task, staging_dirs):
                 changed = _rewrite_in_place(path, ids)
             elif not _can_substitute(files, task, organization_mode):
                 logger.info(

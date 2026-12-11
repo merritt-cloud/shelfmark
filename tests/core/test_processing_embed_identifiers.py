@@ -177,6 +177,33 @@ def test_a_usenet_clients_file_is_never_modified(dirs):
     assert list(dirs["tmp"].iterdir()) == []
 
 
+def test_an_epub_extracted_from_a_torrents_archive_is_rewritten_where_it_was_extracted(
+    dirs, transferred
+):
+    archive = dirs["client"] / "Release.zip"
+    epub = _build_epub(dirs["tmp"].parent / "Book.epub")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.write(epub, "Book.epub")
+    epub.unlink()
+    archive_bytes = archive.read_bytes()
+    task = _task(
+        task_id="torrent-archive",
+        source="prowlarr",
+        search_mode=SearchMode.UNIVERSAL,
+        original_download_path=str(archive),
+    )
+
+    result, _ = _process(archive, task, dirs["tmp"], _config(dirs["ingest"]))
+
+    assert result is not None
+    assert HARDCOVER_LINE in _opf(Path(result))
+    [[delivered]] = transferred
+    # Shelfmark's own extraction directory: rewritten there, no copy made.
+    assert delivered.parent.name.startswith("extract_")
+    assert archive.read_bytes() == archive_bytes
+    assert list(dirs["tmp"].iterdir()) == []
+
+
 def test_with_the_setting_off_the_destination_file_is_the_source_and_nothing_is_copied(dirs):
     original = _build_epub(dirs["client"] / "Stormlight.epub")
     original_bytes = original.read_bytes()
