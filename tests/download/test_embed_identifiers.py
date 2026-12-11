@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import struct
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -573,6 +574,179 @@ def test_fonts_obfuscated_through_encryption_xml_are_copied_through_untouched(tm
     assert_entries_kept(source, target)
 
 
+# --- entry names, at the byte level -------------------------------------------------
+
+UTF8_FLAG = 0x800
+CENTRAL_RECORD = struct.Struct("<4s4B4HL2L5H2L")
+LOCAL_HEADER = struct.Struct("<4s2B4HL2L2H")
+
+
+def _central_records(data: bytes) -> list[tuple[int, int, bytes, int]]:
+    """(record offset, flags, raw name, local header offset), read without zipfile."""
+    end = data.rfind(b"PK\x05\x06")
+    count, _size, offset = struct.unpack("<HII", data[end + 10 : end + 20])
+    records = []
+    for _ in range(count):
+        fields = CENTRAL_RECORD.unpack_from(data, offset)
+        assert fields[0] == b"PK\x01\x02"
+        name_length, extra_length, comment_length = fields[12:15]
+        name = data[offset + CENTRAL_RECORD.size : offset + CENTRAL_RECORD.size + name_length]
+        records.append((offset, fields[5], name, fields[18]))
+        offset += CENTRAL_RECORD.size + name_length + extra_length + comment_length
+    return records
+
+
+def raw_names(path: Path) -> list[tuple[bytes, bool]]:
+    """Each entry's name bytes and UTF-8 flag, from the central directory."""
+    return [
+        (name, bool(flags & UTF8_FLAG)) for _, flags, name, _ in _central_records(path.read_bytes())
+    ]
+
+
+def local_names(path: Path) -> list[tuple[bytes, bool]]:
+    """Each entry's name bytes and UTF-8 flag, from its local file header."""
+    data = path.read_bytes()
+    names = []
+    for _, _, _, local in _central_records(data):
+        fields = LOCAL_HEADER.unpack_from(data, local)
+        assert fields[0] == b"PK\x03\x04"
+        start = local + LOCAL_HEADER.size
+        names.append((data[start : start + fields[10]], bool(fields[3] & UTF8_FLAG)))
+    return names
+
+
+def patch_entry_name(path: Path, old: bytes, new: bytes, *, utf8_flag: bool) -> None:
+    """Store an entry's name as ``new`` bytes with the flag as given, as other tools do.
+
+    zipfile itself always writes non-ASCII names as UTF-8 with the flag set, so
+    archives from other tools are reproduced by patching the bytes it wrote.
+    """
+    assert len(old) == len(new)
+    data = bytearray(path.read_bytes())
+    found = False
+    for offset, flags, name, local in _central_records(bytes(data)):
+        if name != old:
+            continue
+        found = True
+        flags = (flags | UTF8_FLAG) if utf8_flag else (flags & ~UTF8_FLAG)
+        struct.pack_into("<H", data, offset + 8, flags)
+        data[offset + CENTRAL_RECORD.size : offset + CENTRAL_RECORD.size + len(new)] = new
+        local_flags = struct.unpack_from("<H", data, local + 6)[0]
+        local_flags = (local_flags | UTF8_FLAG) if utf8_flag else (local_flags & ~UTF8_FLAG)
+        struct.pack_into("<H", data, local + 6, local_flags)
+        assert data[local + LOCAL_HEADER.size : local + LOCAL_HEADER.size + len(old)] == old
+        data[local + LOCAL_HEADER.size : local + LOCAL_HEADER.size + len(new)] = new
+    assert found, old
+    path.write_bytes(bytes(data))
+
+
+def entry_contents(path: Path) -> list[bytes]:
+    with zipfile.ZipFile(path) as zf:
+        return [zf.read(info) for info in zf.infolist()]
+
+
+def assert_names_kept_byte_for_byte(source: Path, target: Path) -> None:
+    assert raw_names(target) == raw_names(source)
+    assert local_names(target) == local_names(source)
+    old, new = entry_contents(source), entry_contents(target)
+    opf_index = [name for name, _ in raw_names(source)].index(b"OEBPS/content.opf")
+    del old[opf_index], new[opf_index]
+    assert new == old
+
+
+CAFE_UTF8 = "café".encode()  # 5 bytes
+CHAPTER_UTF8 = "第一章".encode()  # 9 bytes
+
+
+def _epub_with_flagless_utf8_names(path: Path) -> Path:
+    """Chapter names stored as UTF-8 bytes with the UTF-8 flag clear."""
+    build_epub(
+        path,
+        opf_v2(),
+        extra_entries=[
+            ("OEBPS/cafeX.xhtml", b"<p>accented</p>"),
+            ("OEBPS/chapterXX.xhtml", b"<p>cjk</p>"),
+        ],
+    )
+    patch_entry_name(path, b"OEBPS/cafeX.xhtml", b"OEBPS/" + CAFE_UTF8 + b".xhtml", utf8_flag=False)
+    patch_entry_name(
+        path, b"OEBPS/chapterXX.xhtml", b"OEBPS/" + CHAPTER_UTF8 + b".xhtml", utf8_flag=False
+    )
+    return path
+
+
+def test_entry_names_stored_as_utf8_without_the_flag_survive_the_rewrite_byte_for_byte(tmp_path):
+    source = _epub_with_flagless_utf8_names(tmp_path / "book.epub")
+    assert (b"OEBPS/" + CAFE_UTF8 + b".xhtml", False) in raw_names(source)
+    with zipfile.ZipFile(source) as zf:
+        # zipfile reads such a name as cp437, which is how the rewrite used to break it.
+        assert "OEBPS/caf├⌐.xhtml" in zf.namelist()
+    target = tmp_path / "out.epub"
+
+    assert embed(source, target) is True
+
+    assert_names_kept_byte_for_byte(source, target)
+    assert b"hardcover-id" in read_member(target, "OEBPS/content.opf")
+
+
+def test_entry_names_with_the_utf8_flag_survive_the_rewrite_byte_for_byte(tmp_path):
+    source = build_epub(
+        tmp_path / "book.epub",
+        opf_v2(),
+        extra_entries=[
+            ("OEBPS/café.xhtml", b"<p>accented</p>"),
+            ("OEBPS/第一章.xhtml", b"<p>cjk</p>"),
+        ],
+    )
+    # Some tools set the flag on every name, ASCII ones included.
+    patch_entry_name(source, b"OEBPS/c1.xhtml", b"OEBPS/c1.xhtml", utf8_flag=True)
+    names = raw_names(source)
+    assert (b"OEBPS/" + CAFE_UTF8 + b".xhtml", True) in names
+    assert (b"OEBPS/" + CHAPTER_UTF8 + b".xhtml", True) in names
+    assert (b"OEBPS/c1.xhtml", True) in names
+    target = tmp_path / "out.epub"
+
+    assert embed(source, target) is True
+
+    assert_names_kept_byte_for_byte(source, target)
+
+
+def test_a_cp437_entry_name_survives_or_is_left_alone(tmp_path):
+    # 0x82 is "é" in cp437 and is not valid UTF-8.
+    source = build_epub(
+        tmp_path / "book.epub", opf_v2(), extra_entries=[("OEBPS/cafX.xhtml", b"<p>dos</p>")]
+    )
+    patch_entry_name(source, b"OEBPS/cafX.xhtml", b"OEBPS/caf\x82.xhtml", utf8_flag=False)
+    target = tmp_path / "out.epub"
+
+    assert embed(source, target) is True
+
+    assert (b"OEBPS/caf\x82.xhtml", False) in raw_names(target)
+    assert_names_kept_byte_for_byte(source, target)
+
+
+def test_a_rewrite_that_would_change_an_entry_name_is_refused_and_writes_nothing(
+    tmp_path, monkeypatch
+):
+    from shelfmark.download.postprocess import embed_identifiers
+
+    # Put zipfile's own name encoding back: the check after writing must catch it.
+    monkeypatch.setattr(
+        embed_identifiers._RawNameZipInfo,
+        "_encodeFilenameFlags",
+        zipfile.ZipInfo._encodeFilenameFlags,
+    )
+    source = _epub_with_flagless_utf8_names(tmp_path / "book.epub")
+    original = source.read_bytes()
+    target = tmp_path / "out.epub"
+
+    with pytest.raises(embed_identifiers.EpubRejectedError, match="entry names"):
+        embed(source, target)
+
+    assert not target.exists()
+    assert source.read_bytes() == original
+
+
 # --- corrupt and hostile input ------------------------------------------------------
 
 
@@ -996,6 +1170,41 @@ def test_an_epub_that_already_has_the_id_is_not_rewritten(workspace, module_log)
     assert book.read_bytes() == original
     assert book.stat().st_mtime_ns == stat_before.st_mtime_ns
     assert sorted(p.name for p in workspace.iterdir()) == ["book.epub"]
+    assert messages(module_log, logging.INFO) == []
+
+
+def test_an_in_place_rewrite_keeps_entry_names_stored_without_the_utf8_flag(workspace):
+    book = _epub_with_flagless_utf8_names(workspace / "book.epub")
+    names_before = raw_names(book)
+
+    result = _run_step([book], _task(), tmp_dir=workspace)
+
+    assert result.files == [book]
+    assert b"hardcover-id" in read_member(book, "OEBPS/content.opf")
+    assert raw_names(book) == names_before
+    assert sorted(p.name for p in workspace.iterdir()) == ["book.epub"]
+
+
+def test_a_refused_in_place_rewrite_leaves_the_original_bytes_identical(
+    workspace, module_log, monkeypatch
+):
+    from shelfmark.download.postprocess import embed_identifiers
+
+    monkeypatch.setattr(
+        embed_identifiers._RawNameZipInfo,
+        "_encodeFilenameFlags",
+        zipfile.ZipInfo._encodeFilenameFlags,
+    )
+    book = _epub_with_flagless_utf8_names(workspace / "book.epub")
+    original = book.read_bytes()
+
+    result = _run_step([book], _task(), tmp_dir=workspace)
+
+    assert result.files == [book]
+    assert book.read_bytes() == original
+    assert sorted(p.name for p in workspace.iterdir()) == ["book.epub"]
+    [warning] = messages(module_log, logging.WARNING)
+    assert "entry names" in warning
     assert messages(module_log, logging.INFO) == []
 
 

@@ -24,6 +24,7 @@ import codecs
 import os
 import re
 import shutil
+import struct
 import tempfile
 import zipfile
 import zlib
@@ -71,8 +72,20 @@ _XML_DECLARATION_ENCODING = re.compile(
     rb"""^<\?xml[^>]*?\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']"""
 )
 _ORGANIZATIONS_KEEPING_NAMES = frozenset({"none", "rename"})
-# What zipfile and zlib raise for a damaged or unsupported archive.
-_ARCHIVE_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
+# What zipfile, zlib and reading the raw records raise for a damaged or unsupported archive.
+_ARCHIVE_ERRORS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    EOFError,
+    NotImplementedError,
+    RuntimeError,
+    struct.error,
+    UnicodeDecodeError,
+)
+# Zip records, as laid out by APPNOTE 4.3.7 and 4.3.12; bit 11 is the UTF-8 name flag.
+_LOCAL_HEADER = struct.Struct("<4s2B4HL2L2H")
+_CENTRAL_RECORD = struct.Struct("<4s4B4HL2L5H2L")
+_UTF8_NAME_FLAG = 0x800
 
 
 class EpubRejectedError(ValueError):
@@ -510,8 +523,66 @@ def _check_opf_not_encrypted(
             raise EpubRejectedError(msg)
 
 
-def _copy_info(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
-    copy = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+class _RawNameZipInfo(zipfile.ZipInfo):
+    """An entry written with exactly the name bytes and UTF-8 flag it had in the source.
+
+    zipfile decodes a name without the UTF-8 flag as cp437, and on writing re-encodes
+    every name itself (ASCII or cp437 without the flag, else UTF-8 with it). A name
+    stored as UTF-8 bytes without the flag, which is common, would come back as other
+    bytes and break the OPF's links to it.
+    """
+
+    __slots__ = ("raw_name", "utf8_name")
+
+    def __init__(self, filename: str, date_time: Any, raw_name: bytes, *, utf8_name: bool) -> None:
+        super().__init__(filename, date_time=date_time)
+        self.raw_name = raw_name
+        self.utf8_name = utf8_name
+
+    def _encodeFilenameFlags(self) -> tuple[bytes, int]:  # noqa: N802 - zipfile's name
+        # Used for both the local header and the central directory record.
+        flags = self.flag_bits & ~_UTF8_NAME_FLAG
+        return self.raw_name, flags | (_UTF8_NAME_FLAG if self.utf8_name else 0)
+
+
+def _raw_entry_names(path: Path) -> list[tuple[bytes, bool]]:
+    """Each entry's name bytes and UTF-8 flag, read from the archive's own records.
+
+    Read from the central directory and checked against every local header, so the
+    comparison does not depend on how zipfile decodes names.
+    """
+    with zipfile.ZipFile(path) as zf, path.open("rb") as raw:
+        infos = zf.infolist()
+        names: list[tuple[bytes, bool]] = []
+        # zipfile reads the central directory from start_dir in infolist() order.
+        raw.seek(zf.start_dir)
+        for info in infos:
+            record = _CENTRAL_RECORD.unpack(raw.read(_CENTRAL_RECORD.size))
+            name_length, extra_length, comment_length = record[12:15]
+            name = raw.read(name_length)
+            raw.seek(extra_length + comment_length, os.SEEK_CUR)
+            utf8 = bool(record[5] & _UTF8_NAME_FLAG)
+            decoded = name.decode("utf-8" if utf8 else "cp437")
+            if record[0] != b"PK\x01\x02" or decoded != info.orig_filename:
+                msg = "central directory does not match the archive's entries"
+                raise EpubRejectedError(msg)
+            names.append((name, utf8))
+        for info, (name, utf8) in zip(infos, names, strict=True):
+            raw.seek(info.header_offset)
+            header = _LOCAL_HEADER.unpack(raw.read(_LOCAL_HEADER.size))
+            local_name = raw.read(header[10])
+            if (
+                header[0] != b"PK\x03\x04"
+                or local_name != name
+                or bool(header[3] & _UTF8_NAME_FLAG) != utf8
+            ):
+                msg = f"local header of {info.filename!r} does not match the central directory"
+                raise EpubRejectedError(msg)
+    return names
+
+
+def _copy_info(info: zipfile.ZipInfo, name: tuple[bytes, bool]) -> zipfile.ZipInfo:
+    copy = _RawNameZipInfo(info.filename, info.date_time, name[0], utf8_name=name[1])
     copy.compress_type = info.compress_type
     copy.comment = info.comment
     copy.extra = info.extra
@@ -557,20 +628,25 @@ def _checked_entries(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
 def _write_epub(
     zf: zipfile.ZipFile,
     infos: list[zipfile.ZipInfo],
+    names: list[tuple[bytes, bool]],
     target: Path,
     opf_path: str,
     new_opf: bytes,
 ) -> None:
-    """Copy every entry to ``target`` in order, with the new OPF and a stored mimetype."""
+    """Copy every entry to ``target`` in order, with the new OPF and a stored mimetype.
+
+    Raises EpubRejectedError unless every entry of the written archive has exactly its
+    source name bytes and UTF-8 flag.
+    """
     with zipfile.ZipFile(target, "w") as out:
         out.comment = zf.comment
-        mimetype = _copy_info(infos[0])
+        mimetype = _copy_info(infos[0], names[0])
         mimetype.compress_type = zipfile.ZIP_STORED
         # OCF: no extra field on mimetype, so its bytes sit at a fixed offset.
         mimetype.extra = b""
         out.writestr(mimetype, EPUB_MIMETYPE)
-        for info in infos[1:]:
-            copy = _copy_info(info)
+        for info, name in zip(infos[1:], names[1:], strict=True):
+            copy = _copy_info(info, name)
             if info.filename == opf_path:
                 copy.file_size = len(new_opf)
                 out.writestr(copy, new_opf)
@@ -578,6 +654,10 @@ def _write_epub(
             # Streamed, so a large image or font never sits in memory whole.
             with zf.open(info) as src, out.open(copy, "w") as dst:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
+    # Proven on the written bytes, before the result replaces or stands in for anything.
+    if _raw_entry_names(target) != names:
+        msg = "the rewritten archive changed entry names"
+        raise EpubRejectedError(msg)
 
 
 def embed_identifiers_in_epub(
@@ -589,6 +669,10 @@ def embed_identifiers_in_epub(
     EpubRejectedError for a corrupt, unsupported or hostile EPUB.
     """
     try:
+        source_names = _raw_entry_names(source)
+        if not source_names or source_names[0][0] != b"mimetype":
+            msg = "mimetype is not the first entry"
+            raise EpubRejectedError(msg)
         with zipfile.ZipFile(source) as zf:
             infos = _checked_entries(zf)
             names = {info.filename: info for info in infos}
@@ -602,7 +686,7 @@ def embed_identifiers_in_epub(
             if new_opf is None:
                 return False
             try:
-                _write_epub(zf, infos, target, opf_path, new_opf)
+                _write_epub(zf, infos, source_names, target, opf_path, new_opf)
             except BaseException:
                 target.unlink(missing_ok=True)
                 raise
