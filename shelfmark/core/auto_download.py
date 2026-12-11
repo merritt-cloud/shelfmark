@@ -57,6 +57,7 @@ from shelfmark.core.text_match import (
     PACKAGING_MARKERS,
     STOPWORDS,
     author_surname,
+    canonical_numeral,
     extra_work_tokens,
     is_bundle_title,
     normalize_numerals,
@@ -121,6 +122,12 @@ _RELEASE_SEGMENT_SPLIT = re.compile(
     r"\s+[-\u2013\u2014|/]\s+|\s+by\s+|:\s+|[\[\](){}]", re.IGNORECASE
 )
 
+# Authors a release may name: the primary and up to three co-authors. An anthology lists
+# dozens, each one more chance for an unrelated release to pass.
+MAX_AUTHORS_MATCHED = 4
+# Generational suffixes ``author_surname`` would take for a surname ("John Romita Jr.").
+_NAME_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b\.?", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class AutoDownloadOutcome:
@@ -140,11 +147,60 @@ def _ebook_formats() -> set[str]:
     return set(get_supported_formats())
 
 
+def _primary_surname(book: BookMetadata) -> str | None:
+    return author_surname(book.search_author or (book.authors[0] if book.authors else ""))
+
+
+def _coauthor_surname(author: str, book_words: set[str]) -> str | None:
+    """The surname a co-author may be matched on, or None when it is no evidence.
+
+    A co-written book is often listed under its second author alone, but each co-author is
+    one more chance for an unrelated release to pass, so only a surname that can only be a
+    surname counts. Skipped: a name of fewer than two words ("Malcolm X" gives a first
+    name), a token too short or not a word ("Li", "2020"), a release tag ("Jane Audiobook",
+    "Sam Press") or a language, and a word of the book's own title or series, which every
+    release of the book carries ("Good Omens" by a "Sarah Omens"). A generational suffix
+    is dropped first, so "John Romita Jr." is Romita, not "jr".
+    """
+    name = _NAME_SUFFIX.sub(" ", author)
+    if sum(1 for tok in _tokens(name) if tok.isalpha() and len(tok) >= 2) < 2:
+        return None
+    surname = author_surname(name)
+    if (
+        not surname
+        or len(surname) < 3
+        or not surname.isalpha()
+        or canonical_numeral(surname).isdigit()
+        or surname in _RELEASE_TAG_WORDS
+        or surname in book_words
+    ):
+        return None
+    from shelfmark.core.languages import normalize_language
+
+    return None if normalize_language(surname) else surname
+
+
+def _coauthor_surnames(book: BookMetadata) -> list[str]:
+    """Surnames of the co-authors among the first ``MAX_AUTHORS_MATCHED`` authors."""
+    book_words = (
+        set(_tokens(book.title)) | set(_tokens(book.search_title)) | set(_tokens(book.series_name))
+    )
+    surnames = (
+        _coauthor_surname(author, book_words)
+        for author in (book.authors or [])[1:MAX_AUTHORS_MATCHED]
+    )
+    return [surname for surname in surnames if surname]
+
+
 def _author_surname_tokens(book: BookMetadata) -> list[str]:
-    """Return distinctive author tokens (prefer the surname of the primary author)."""
-    author = book.search_author or (book.authors[0] if book.authors else "")
-    surname = author_surname(author)
-    return [surname] if surname else []
+    """Surnames of the book's authors, any one of which a release may name; primary first.
+
+    An author whose name yields no surname ("村上春樹") is skipped, never read as "no
+    author to check": that would let every release through for a book with a readable
+    co-author.
+    """
+    primary = _primary_surname(book)
+    return ([primary] if primary else []) + _coauthor_surnames(book)
 
 
 def _title_match(book: BookMetadata, release_title: str) -> bool:
@@ -156,13 +212,16 @@ def _title_match(book: BookMetadata, release_title: str) -> bool:
 
 
 def _author_match(book: BookMetadata, release: Release) -> bool:
-    surname = _author_surname_tokens(book)
-    if not surname:
+    primary = _primary_surname(book)
+    coauthors = _coauthor_surnames(book)
+    if not primary and not coauthors:
         return True  # No author metadata to verify against; don't block on it.
-    haystack = set(_tokens(release.title)) | set(_tokens(release.indexer))
-    extra_author = release.extra.get("author") if isinstance(release.extra, dict) else None
-    haystack |= set(_tokens(extra_author if isinstance(extra_author, str) else None))
-    return all(tok in haystack for tok in surname)
+    named = set(_tokens(release.title)) | set(_tokens(_release_author(release)))
+    # The indexer is a tracker's name or a Soulseek peer's chosen username: the primary author
+    # is still looked for there as before, a co-author only in the release's own text.
+    if primary and primary in named | set(_tokens(release.indexer)):
+        return True
+    return any(surname in named for surname in coauthors)
 
 
 def _audiobook_signal(release: Release, audiobook_formats: set[str]) -> bool:
@@ -227,6 +286,19 @@ _DERIVATIVE_MARKERS = frozenset(
         "radio",
         "soundtrack",
     }
+)
+# Words release names carry as packaging, format or edition tags, which a co-author's surname
+# must not be: "Jane Audiobook" would match every "[Audiobook]". Other language names are
+# checked apart; "english", the commonest tag, is listed so it holds without language data.
+_RELEASE_TAG_WORDS = (
+    PACKAGING_MARKERS
+    | _DERIVATIVE_MARKERS
+    | STOPWORDS
+    | ARCHIVE_FORMATS
+    | set(EBOOK_FORMAT_MARKERS)
+    | set(AUDIOBOOK_FORMATS)
+    | {tok for marker in AUDIOBOOK_TITLE_MARKERS for tok in _tokens(marker)}
+    | {"press", "publishing", "digital", "retail", "scan", "english"}
 )
 _DERIVATIVE_PHRASES = re.compile(r"\bstudy\s+guide\b|\bgraphic\s+novel\b", re.IGNORECASE)
 # Under an override a graphic novel's own releases call it one; otherwise it marks an adaptation.

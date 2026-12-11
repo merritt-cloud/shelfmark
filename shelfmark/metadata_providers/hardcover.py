@@ -904,6 +904,34 @@ def _strip_parenthetical_suffix(title: str) -> str:
     return re.sub(r"\s*\([^)]*\)\s*$", "", title).strip()
 
 
+def _credits_author(contrib: object) -> bool:
+    """True for a cached contributor credited as an author, or with no role given.
+
+    A "Foreword Author" wrote a few pages, not the book.
+    """
+    if not isinstance(contrib, dict):
+        return True
+    role = (str(contrib.get("contribution") or "").strip() or "author").casefold()
+    return "author" in role and not any(
+        word in role for word in ("foreword", "introduction", "afterword")
+    )
+
+
+def _contributor_names(contributors: list[Any]) -> list[str]:
+    names = []
+    for contrib in contributors:
+        if isinstance(contrib, dict):
+            # Handle nested structure: {"author": {"name": "..."}, "contribution": ...}
+            if contrib.get("author", {}).get("name"):
+                names.append(contrib["author"]["name"])
+            # Handle flat structure: {"name": "..."}
+            elif contrib.get("name"):
+                names.append(contrib["name"])
+        elif isinstance(contrib, str):
+            names.append(contrib)
+    return names
+
+
 def _simplify_author_for_search(author: str) -> str | None:
     """Return a looser author string for indexer searches.
 
@@ -3103,16 +3131,12 @@ class HardcoverProvider(MetadataProvider):
 
         # Fallback to cached_contributors if no authors found
         if not authors:
-            for contrib in cached_contributors:
-                if isinstance(contrib, dict):
-                    # Handle nested structure: {"author": {"name": "..."}, "contribution": ...}
-                    if contrib.get("author", {}).get("name"):
-                        authors.append(contrib["author"]["name"])
-                    # Handle flat structure: {"name": "..."}
-                    elif contrib.get("name"):
-                        authors.append(contrib["name"])
-                elif isinstance(contrib, str):
-                    authors.append(contrib)
+            # cached_contributors also lists narrators, translators and illustrators, and the
+            # auto-download accepts a release naming any author; credit only a contributor whose
+            # role is blank or an author's, unless that leaves no name at all.
+            authors = _contributor_names(
+                [c for c in cached_contributors if _credits_author(c)]
+            ) or _contributor_names(cached_contributors)
 
         # Normalize whitespace in author names (some API data has multiple spaces)
         authors = [" ".join(name.split()) for name in authors]
